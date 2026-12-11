@@ -1,20 +1,23 @@
 {
-  "version": "1.32",
+  "version": "1.40",
   "min_api": 9,
   "download_url": "https://raw.githubusercontent.com/chrosticey/Alpha-party-window/main/alpha_party_window.py",
-  "changelog": "Alpha Party Window v1.32: Fixed buried chat messages with 24px bottom spacer, moved animation strip to top header, added 3-way Mention options (Profile, Account, Nickname), and upgraded header cycle button to 3 modes.",
+  "changelog": "Alpha Party Window v1.40: Unified single-tab Chat UI for Clay & Glass modes, sculpted clay nav dock, animated moody V2 player tag stickers with Sync All / Wave flow, Server Visit History, live Roster & Nickname color preview, default Kick/Ban/Mute commands with reason tags, and cleaner Mention & menu flows.",
   "added": [
-    "3-way Mention popup: choose to mention by Profile Name, Account Tag, or Custom Nickname",
-    "Header player names 3-way cycle button (🔄): switch between Profile Names, Account Names, and Nicknames",
-    "24px bottom chat spacer anchor: ensures latest chat messages are never buried under UI elements or cut off",
-    "Top header animation strip: visualizer moved to top of chat panel so bottom chat messages are 100% unobstructed",
-    "External floating side dock: keeps navigation, copy, reply and translation safe from mobile misclicks",
-    "Pure static mode: cleanly hides animation bars and borders when animations are set to Off"
+    "Unified Chat-only UI across both Classic Clay and Modern Glass modes with toggle in Settings",
+    "Animated moody V2 player tag stickers (Obsidian Mist, Crimson Velvet, Midnight Cobalt, Amethyst Dusk, Abyssal Slate, Smoked Rose, Ash Ember, Eclipse Drift, Plain) with live preview",
+    "Sync All and Wave animation flow options in the Tag Stickers preview window (Wave default)",
+    "Server Visit History tracker and window docked at the top-right chat corner",
+    "Live preview card in Colors & Theme and Custom Color Picker for Window, Roster Player Name, and Nickname colors",
+    "Sculpted clay dock behind the left up/down chat navigation buttons and clean vertical spacing between player pills",
+    "Default Kick, Ban, and Mute commands with duration and complaint-style reason tags"
   ],
   "changed": [
-    "Stretched bottom input text bar and enlarged Send button for mobile touch comfort",
-    "Clean non-emoji Kick Vote / Kick Player popup options",
-    "Zero left-margin text alignment across chat rows and input field",
-    "Removed pulse wave animation mode for smoother visualizer rendering"
+    "Dock layout aligned cleanly with top-bar Saved Servers star button and external side controls",
+    "Removed extra menu items already accessible via the border dock and Colors & Style",
+    "Mention picker now shows clean names directly and inserts without @ prefix; Reply omits @ and quotes",
+    "Nickname refresh mode shows 'No Nick' when a player has no saved nickname",
+    "Fixed bottom chat spacing on open so latest messages stay visible without manual scrolling",
+    "Cleaned up Clay UI modals and removed Sync Outlines button in Clay mode"
   ]
 }

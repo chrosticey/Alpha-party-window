@@ -1,23 +1,20 @@
 {
-  "version": "1.40",
+  "version": "1.43",
   "min_api": 9,
   "download_url": "https://raw.githubusercontent.com/chrosticey/Alpha-party-window/main/alpha_party_window.py",
-  "changelog": "Alpha Party Window v1.40: Unified single-tab Chat UI for Clay & Glass modes, sculpted clay nav dock, animated moody V2 player tag stickers with Sync All / Wave flow, Server Visit History, live Roster & Nickname color preview, default Kick/Ban/Mute commands with reason tags, and cleaner Mention & menu flows.",
+  "changelog": "Alpha Party Window v1.43: Cleaner 7-item Settings Menu with Customization Hub, Tools & Automation Hub, and Help & Credits Hub; Letter-Only Chat Highlight Glow with crisp swatch checkmarks; Saved Servers Live Player Count (cur/max), UDP Ping & Closed Status, Pin-to-Top & Edit; Window Size (Small/Medium/Large), Compact Chat Gap, Reply Name toggle, and Rejoin dock.",
   "added": [
-    "Unified Chat-only UI across both Classic Clay and Modern Glass modes with toggle in Settings",
-    "Animated moody V2 player tag stickers (Obsidian Mist, Crimson Velvet, Midnight Cobalt, Amethyst Dusk, Abyssal Slate, Smoked Rose, Ash Ember, Eclipse Drift, Plain) with live preview",
-    "Sync All and Wave animation flow options in the Tag Stickers preview window (Wave default)",
-    "Server Visit History tracker and window docked at the top-right chat corner",
-    "Live preview card in Colors & Theme and Custom Color Picker for Window, Roster Player Name, and Nickname colors",
-    "Sculpted clay dock behind the left up/down chat navigation buttons and clean vertical spacing between player pills",
-    "Default Kick, Ban, and Mute commands with duration and complaint-style reason tags"
+    "Unified Customization & Style Hub, Tools & Automation Hub, and tabbed Help & Credits Hub keeping quick 1-tap toggles in the 7-item settings menu",
+    "Chat Highlights & Glow: Highlights only matched watch-words and your own V2/profile/nickname letters with pure neon letter bloom (no background strip), Live Preview, 6 Colors with active checkmark indicator, Low/Med/High intensity, Quick Suggestions, and Alert Sound",
+    "Saved Servers Live Status: Real-time public player counts (e.g. 5/10), UDP latency ping, automatic Closed server detection, Refresh Ping button, Edit Server modal, and Pin-to-Top sorting",
+    "Window & Reply Options: Small / Medium / Large window & UI scaling presets, Chat Line Gap (Normal / Compact), and Mention Name in Reply ON/OFF toggle",
+    "Left Navigation Dock: Rejoin current server button and larger up/down chat navigation buttons"
   ],
   "changed": [
-    "Dock layout aligned cleanly with top-bar Saved Servers star button and external side controls",
-    "Removed extra menu items already accessible via the border dock and Colors & Style",
-    "Mention picker now shows clean names directly and inserts without @ prefix; Reply omits @ and quotes",
-    "Nickname refresh mode shows 'No Nick' when a player has no saved nickname",
-    "Fixed bottom chat spacing on open so latest messages stay visible without manual scrolling",
-    "Cleaned up Clay UI modals and removed Sync Outlines button in Clay mode"
+    "Consolidated 13-item settings menu into a clean mobile-friendly 7-item layout with Back buttons inside hub sub-pages",
+    "Fixed active color swatch indicator and textbox spacing in Chat Highlights & Glow across Clay & Glass UI",
+    "Fixed chat message synchronization so incoming chats always appear without missing lines",
+    "Fixed textbox label overlaps across sub-windows and removed extra on-screen spam notifications",
+    "Updated Android/Dev Console one-liner installer to auto-detect the active BombSquad user mods path without permission errors"
   ]
 }

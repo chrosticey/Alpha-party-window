@@ -2,7 +2,7 @@
 """
 Alpha Party Window - One-Click Installer
 Installs or updates alpha_party_window.py into your BombSquad user mods directory.
-Version: 1.40
+Version: 1.43
 Repo: https://github.com/chrosticey/Alpha-party-window
 """
 
@@ -66,7 +66,7 @@ def get_mods_dir() -> str:
 
 def main() -> None:
     print("=" * 60)
-    print("  Alpha Party Window v1.40 Installer")
+    print("  Alpha Party Window v1.43 Installer")
     print("=" * 60)
 
     target_dir = get_mods_dir()
@@ -79,7 +79,7 @@ def main() -> None:
     try:
         req = urllib.request.Request(
             RAW_URL,
-            headers={"User-Agent": "Mozilla/5.0 (AlphaPartyWindowInstaller/1.40)"}
+            headers={"User-Agent": "Mozilla/5.0 (AlphaPartyWindowInstaller/1.43)"}
         )
         try:
             with urllib.request.urlopen(req, timeout=15) as resp:
@@ -100,7 +100,7 @@ def main() -> None:
         print("\n" + "=" * 60)
         print("  Installed! Please restart.")
         print(f"  Saved to: {target_path}")
-        print("  Restart BombSquad to enjoy Alpha Party Window v1.40!")
+        print("  Restart BombSquad to enjoy Alpha Party Window v1.43!")
         print("=" * 60)
         try:
             import babase

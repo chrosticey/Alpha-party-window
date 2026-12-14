@@ -7,7 +7,7 @@ by @chrosticey
 Upgraded with Clear Glass UI, Interactive Tabs,
 Quick Icons Popup, Universal Translate, and v1.8+ Clean Moderation.
 
-Version : 1.40
+Version : 1.43
 API     : 9
 '''
 
@@ -34,7 +34,7 @@ import ssl
 import math
 import time
 import colorsys
-from typing import List, Sequence, Optional, Dict, Any, Union, cast
+from typing import List, Sequence, Optional, Dict, Any, Union, Tuple, cast
 from _thread import start_new_thread
 
 import babase
@@ -45,7 +45,7 @@ import bauiv1lib.party as bascenev1lib_party
 from bauiv1lib.popup import PopupMenuWindow, PopupWindow
 from babase._general import CallPartial, CallStrict
 
-version_str = "1.40"
+version_str = "1.43"
 
 APW_REPO_URL     = "https://github.com/chrosticey/Alpha-party-window"
 APW_GITHUB_RAW   = "https://raw.githubusercontent.com/chrosticey/Alpha-party-window/main"
@@ -275,6 +275,112 @@ class PingThread(threading.Thread):
                     except Exception:
                         pass
             time.sleep(3.5)
+
+
+def _apw_probe_server_ping(addr: str, port: int, timeout: float = 0.85) -> Optional[float]:
+    """Probe a BombSquad server via UDP 0x0b/0x0c; returns latency in ms or None if closed/offline."""
+    host = str(addr or '').strip()
+    if not host or host == '?':
+        return None
+    try:
+        port_i = int(port)
+        if not (1 <= port_i <= 65535):
+            return None
+    except Exception:
+        return None
+
+    try:
+        infos = socket.getaddrinfo(host, port_i, 0, socket.SOCK_DGRAM)
+    except Exception:
+        return None
+    if not infos:
+        return None
+
+    af, socktype, proto, _, sockaddr = infos[0]
+    sock: Optional[socket.socket] = None
+    try:
+        sock = socket.socket(af, socktype, proto)
+        sock.settimeout(timeout)
+        sock.connect(sockaddr)
+        for _ in range(2):
+            t0 = time.monotonic()
+            try:
+                sock.send(b'\x0b')
+                data = sock.recv(64)
+                if data and data[:1] == b'\x0c':
+                    ms = max(0.1, (time.monotonic() - t0) * 1000.0)
+                    return round(ms, 1)
+            except (ConnectionResetError, ConnectionRefusedError):
+                return None
+            except socket.timeout:
+                continue
+            except OSError:
+                return None
+    except Exception:
+        return None
+    finally:
+        if sock is not None:
+            try:
+                sock.close()
+            except Exception:
+                pass
+    return None
+
+
+def _apw_query_public_party_counts(callback) -> None:
+    """Query BombSquad's public server directory for live player counts {(addr, port): (cur, max)}."""
+    plus = getattr(babase.app, 'plus', None)
+    if plus is None or not hasattr(plus, 'add_v1_account_transaction'):
+        try:
+            callback({})
+        except Exception:
+            pass
+        return
+    try:
+        proto = (
+            bs.protocol_version() if hasattr(bs, 'protocol_version')
+            else getattr(getattr(babase.app, 'classic', None), 'protocol_version', 35)
+        )
+    except Exception:
+        proto = 35
+    try:
+        lang = getattr(getattr(babase.app, 'lang', None), 'language', 'English') or 'English'
+    except Exception:
+        lang = 'English'
+
+    def _on_res(result):
+        counts_map: Dict[Tuple[str, int], Tuple[int, int]] = {}
+        try:
+            entries = result.get('l', []) if isinstance(result, dict) else []
+            for p_info in entries:
+                if not isinstance(p_info, dict):
+                    continue
+                addr_s = str(p_info.get('a', p_info.get('address', '')) or '').strip()
+                port_v = p_info.get('p', p_info.get('port', 43210))
+                cur_v = p_info.get('s', p_info.get('size', None))
+                max_v = p_info.get('sm', p_info.get('size_max', None))
+                if addr_s and cur_v is not None and max_v is not None:
+                    try:
+                        counts_map[(addr_s, int(port_v))] = (int(cur_v), int(max_v))
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+        try:
+            callback(counts_map)
+        except Exception:
+            pass
+
+    try:
+        plus.add_v1_account_transaction(
+            {'type': 'PUBLIC_PARTY_QUERY', 'proto': proto, 'lang': lang},
+            callback=_on_res)
+        plus.run_v1_account_transactions()
+    except Exception:
+        try:
+            callback({})
+        except Exception:
+            pass
 
 
 RecordFilesDir = os.path.join(_babase.env()["python_directory_user"], "Configs" + os.sep)
@@ -880,16 +986,19 @@ _apw_docui_hooked = False
 _apw_active_window_ref: Optional[weakref.ref] = None
 _apw_session_chat_history: List[str] = []
 _apw_last_bs_snapshot: List[str] = []
+_apw_session_total_count: int = 0
+_apw_extra_pending: List[str] = []
 
 
 def _apw_sync_session_history(extra_msg: Optional[str] = None) -> List[str]:
-    global _apw_last_bs_snapshot
+    global _apw_last_bs_snapshot, _apw_session_total_count
     try:
         bs_msgs = list(bs.get_chat_messages() or [])
     except Exception:
         bs_msgs = []
 
     prev = _apw_last_bs_snapshot
+    added_from_bs = 0
     if bs_msgs != prev:
         if not prev:
             new_items = bs_msgs
@@ -902,13 +1011,23 @@ def _apw_sync_session_history(extra_msg: Optional[str] = None) -> List[str]:
                     break
             new_items = bs_msgs[overlap:] if overlap > 0 else bs_msgs
         for m in new_items:
-            if m:
-                _apw_session_chat_history.append(m)
+            if not m:
+                continue
+            if _apw_extra_pending and _apw_extra_pending[0] == m:
+                _apw_extra_pending.pop(0)
+                continue
+            _apw_session_chat_history.append(m)
+            _apw_session_total_count += 1
+            added_from_bs += 1
         _apw_last_bs_snapshot = bs_msgs
 
-    if extra_msg and (not bs_msgs or bs_msgs[-1] != extra_msg):
-        if not _apw_session_chat_history or _apw_session_chat_history[-1] != extra_msg:
+    if extra_msg and added_from_bs == 0:
+        if not bs_msgs or bs_msgs[-1] != extra_msg:
             _apw_session_chat_history.append(extra_msg)
+            _apw_session_total_count += 1
+            _apw_extra_pending.append(extra_msg)
+            if len(_apw_extra_pending) > 30:
+                del _apw_extra_pending[:-30]
 
     if len(_apw_session_chat_history) > 250:
         del _apw_session_chat_history[:-250]
@@ -1367,17 +1486,388 @@ def _apw_clean_name(s: str) -> str:
     return re.sub(r'[\ue000-\uf8ff]', '', str(s or '')).strip()
 
 
+def _apw_reply_include_name() -> bool:
+    return bool(babase.app.config.get('APW_Reply_Include_Name', True))
+
+
+def _apw_get_chat_gap_mode() -> str:
+    val = str(babase.app.config.get('APW_Chat_Gap', 'normal') or 'normal').strip().lower()
+    return val if val in ('normal', 'compact') else 'normal'
+
+
+_APW_HL_COLORS = [
+    ('Solar Gold', (1.00, 0.80, 0.24)),
+    ('Cyber Cyan', (0.25, 0.94, 1.00)),
+    ('Hot Magenta', (1.00, 0.36, 0.86)),
+    ('Neon Emerald', (0.30, 1.00, 0.56)),
+    ('Crimson Alert', (1.00, 0.36, 0.42)),
+    ('Electric Violet', (0.72, 0.48, 1.00)),
+]
+
+_apw_last_hl_sound_ts: float = 0.0
+
+
+def _apw_get_highlight_cfg() -> dict:
+    raw = babase.app.config.get('APW_Highlight_Cfg', None)
+    cfg = dict(raw) if isinstance(raw, dict) else {}
+    enabled = bool(cfg.get('enabled', True))
+    auto_name = bool(cfg.get('auto_name', True))
+    sound = bool(cfg.get('sound', True))
+    intensity = str(cfg.get('intensity', 'medium') or 'medium').strip().lower()
+    if intensity not in ('low', 'medium', 'high'):
+        intensity = 'medium'
+    col_raw = cfg.get('color', [1.0, 0.80, 0.24])
+    try:
+        col = (
+            max(0.0, min(1.0, float(col_raw[0]))),
+            max(0.0, min(1.0, float(col_raw[1]))),
+            max(0.0, min(1.0, float(col_raw[2]))),
+        )
+    except Exception:
+        col = (1.0, 0.80, 0.24)
+    kws_raw = cfg.get('keywords', [])
+    kws: list = []
+    seen = set()
+    if isinstance(kws_raw, list):
+        for w in kws_raw:
+            ws = str(w or '').strip()
+            if ws and ws.lower() not in seen:
+                seen.add(ws.lower())
+                kws.append(ws[:32])
+    return {
+        'enabled': enabled,
+        'auto_name': auto_name,
+        'sound': sound,
+        'intensity': intensity,
+        'color': col,
+        'keywords': kws,
+    }
+
+
+def _apw_save_highlight_cfg(cfg: dict) -> None:
+    col = cfg.get('color', (1.0, 0.80, 0.24))
+    clean_cfg = {
+        'enabled': bool(cfg.get('enabled', True)),
+        'auto_name': bool(cfg.get('auto_name', True)),
+        'sound': bool(cfg.get('sound', True)),
+        'intensity': cfg.get('intensity', 'medium') if cfg.get('intensity') in ('low', 'medium', 'high') else 'medium',
+        'color': [float(col[0]), float(col[1]), float(col[2])],
+        'keywords': [str(w).strip()[:32] for w in cfg.get('keywords', []) if str(w).strip()],
+    }
+    babase.app.config['APW_Highlight_Cfg'] = clean_cfg
+    babase.app.config.commit()
+
+
+def _apw_get_local_names() -> list:
+    names: list = []
+    seen = set()
+
+    def _add(nm: str):
+        clean = re.sub(r'[\ue000-\uf8ff]', '', str(nm or '')).strip().strip("'")
+        if len(clean) >= 2 and clean.lower() not in seen:
+            seen.add(clean.lower())
+            names.append(clean)
+
+    acc_disp = ''
+    try:
+        if babase.app.plus:
+            acc_disp = babase.app.plus.get_v1_account_display_string() or ''
+            _add(acc_disp)
+    except Exception:
+        pass
+    try:
+        roster = bs.get_game_roster() or []
+        acc_clean = re.sub(r'[\ue000-\uf8ff]', '', acc_disp).strip().lower()
+        for cl in roster:
+            if not isinstance(cl, dict):
+                continue
+            ds = re.sub(r'[\ue000-\uf8ff]', '', str(cl.get('display_string', '') or '')).strip()
+            if acc_clean and ds.lower() == acc_clean:
+                for p in (cl.get('players') or []):
+                    if isinstance(p, dict):
+                        _add(p.get('name', ''))
+                        _add(p.get('name_full', ''))
+    except Exception:
+        pass
+    try:
+        nicks = babase.app.config.get('APW_Nicknames', {})
+        if isinstance(nicks, dict) and acc_disp:
+            acc_clean = re.sub(r'[\ue000-\uf8ff]', '', acc_disp).strip()
+            for nk_k, nk_v in nicks.items():
+                if acc_clean and acc_clean.lower() in str(nk_k).lower():
+                    _add(nk_v)
+    except Exception:
+        pass
+    return names
+
+
+def _apw_is_self_chat_msg(msg: str) -> bool:
+    if ':' not in str(msg or ''):
+        return False
+    sender = str(msg).split(':', 1)[0]
+    sender_clean = re.sub(r'[\ue000-\uf8ff]', '', sender).strip().strip("'").lower()
+    if not sender_clean:
+        return False
+    local_lows = {n.lower() for n in _apw_get_local_names()}
+    return sender_clean in local_lows
+
+
+def _apw_term_in_text(term: str, body_lower: str) -> bool:
+    tl = (term or '').strip().lower()
+    if not tl or not body_lower:
+        return False
+    pat = re.escape(tl)
+    if tl[0].isalnum():
+        pat = r'(?<!\w)' + pat
+    if tl[-1].isalnum():
+        pat = pat + r'(?!\w)'
+    try:
+        return re.search(pat, body_lower) is not None
+    except Exception:
+        return tl in body_lower
+
+
+def _apw_match_highlight(msg: str) -> Tuple[bool, str]:
+    cfg = _apw_get_highlight_cfg()
+    if not cfg.get('enabled', True):
+        return False, ''
+    raw_msg = str(msg or '')
+    if ':' in raw_msg:
+        body = raw_msg.split(':', 1)[1].strip()
+    else:
+        body = raw_msg.strip()
+    body_clean = re.sub(r'[\ue000-\uf8ff]', '', body).lower()
+    if not body_clean:
+        return False, ''
+    for kw in cfg.get('keywords', []):
+        if _apw_term_in_text(kw, body_clean):
+            return True, kw
+    if cfg.get('auto_name', True):
+        for nm in _apw_get_local_names():
+            if _apw_term_in_text(nm, body_clean):
+                return True, nm
+    return False, ''
+
+
+def _apw_find_highlight_spans(disp: str, cfg: Optional[dict] = None,
+                              force_terms: Optional[list] = None) -> list:
+    """Return sorted non-overlapping (start, end) spans inside disp body matching watched terms."""
+    if cfg is None:
+        cfg = _apw_get_highlight_cfg()
+    if not cfg.get('enabled', True) or not disp:
+        return []
+    colon_idx = disp.find(':')
+    if colon_idx != -1:
+        body_start = colon_idx + 1
+    elif disp.startswith('>> '):
+        body_start = 3
+    else:
+        body_start = 0
+    body = disp[body_start:]
+    if not body:
+        return []
+    raw_terms = list(force_terms) if force_terms is not None else (
+        list(cfg.get('keywords', [])) + (_apw_get_local_names() if cfg.get('auto_name', True) else [])
+    )
+    terms = []
+    seen = set()
+    for t in sorted((str(x or '').strip() for x in raw_terms), key=len, reverse=True):
+        if t and t.lower() not in seen:
+            seen.add(t.lower())
+            terms.append(t)
+    if not terms:
+        return []
+    spans = []
+    occupied = []
+    for t in terms:
+        pat = re.escape(t)
+        if t[0].isalnum():
+            pat = r'(?<!\w)' + pat
+        if t[-1].isalnum():
+            pat = pat + r'(?!\w)'
+        try:
+            for m in re.finditer(pat, body, flags=re.IGNORECASE):
+                s = m.start() + body_start
+                e = m.end() + body_start
+                if e <= s:
+                    continue
+                if any(not (e <= os or s >= oe) for os, oe in occupied):
+                    continue
+                occupied.append((s, e))
+                spans.append((s, e))
+                if len(spans) >= 6:
+                    break
+        except Exception:
+            pass
+        if len(spans) >= 6:
+            break
+    spans.sort(key=lambda pr: pr[0])
+    return spans
+
+
+def _apw_measure_text_px(text: str, t_scale: float) -> float:
+    if not text:
+        return 0.0
+    try:
+        return float(bui.get_string_width(text, suppress_warning=True)) * t_scale
+    except Exception:
+        return len(text) * 11.0 * t_scale
+
+
+def _apw_build_span_glow_widgets(parent, disp: str, spans: list, base_x: float,
+                                 center_y: float, row_h: float, t_scale: float,
+                                 max_w: float, hl_col: tuple, hl_int: str,
+                                 draw_controller=None) -> list:
+    """Render letter-only neon glyph bloom + luminous core over ONLY matched keyword text (no strip)."""
+    if not spans or not disp:
+        return []
+    created = []
+    full_raw = _apw_measure_text_px(disp, t_scale)
+    squeeze = min(1.0, max_w / max(1.0, full_raw)) if full_raw > max_w else 1.0
+    eff_scale = t_scale * squeeze
+    sc_f = max(0.75, eff_scale / 0.56)
+    hr, hg, hb = hl_col
+
+    if hl_int == 'high':
+        rings = [
+            (1.65 * sc_f, (min(1.6, hr * 1.15), min(1.6, hg * 1.15), min(1.6, hb * 1.15), 0.22)),
+            (0.80 * sc_f, (min(1.8, hr * 1.35 + 0.12), min(1.8, hg * 1.35 + 0.12), min(1.8, hb * 1.35 + 0.12), 0.35)),
+        ]
+        core_col = (
+            min(2.3, hr * 1.75 + 0.35),
+            min(2.3, hg * 1.75 + 0.35),
+            min(2.3, hb * 1.75 + 0.35),
+            1.0,
+        )
+    elif hl_int == 'low':
+        rings = [
+            (0.55 * sc_f, (min(1.4, hr * 1.10), min(1.4, hg * 1.10), min(1.4, hb * 1.10), 0.18)),
+        ]
+        core_col = (
+            min(1.8, hr * 1.25 + 0.20),
+            min(1.8, hg * 1.25 + 0.20),
+            min(1.8, hb * 1.25 + 0.20),
+            1.0,
+        )
+    else:
+        rings = [
+            (0.85 * sc_f, (min(1.6, hr * 1.25 + 0.08), min(1.6, hg * 1.25 + 0.08), min(1.6, hb * 1.25 + 0.08), 0.28)),
+        ]
+        core_col = (
+            min(2.0, hr * 1.48 + 0.26),
+            min(2.0, hg * 1.48 + 0.26),
+            min(2.0, hb * 1.48 + 0.26),
+            1.0,
+        )
+
+    for s, e in spans:
+        kw_txt = disp[s:e]
+        pref_raw = _apw_measure_text_px(disp[:s], t_scale)
+        x_kw = base_x + pref_raw * squeeze
+
+        for rad, b_col in rings:
+            for dx, dy in ((-rad, 0.0), (rad, 0.0), (0.0, -rad), (0.0, rad)):
+                kw_b = {
+                    'parent': parent,
+                    'text': babase.Lstr(value=kw_txt),
+                    'position': (x_kw + dx, center_y + dy),
+                    'h_align': 'left',
+                    'v_align': 'center',
+                    'size': (0, 0),
+                    'scale': eff_scale,
+                    'color': b_col,
+                    'maxwidth': max_w,
+                    'shadow': 0.0,
+                    'flatness': 1.0,
+                }
+                if draw_controller is not None:
+                    kw_b['draw_controller'] = draw_controller
+                created.append(bui.textwidget(**kw_b))
+
+        kw_t = {
+            'parent': parent,
+            'text': babase.Lstr(value=kw_txt),
+            'position': (x_kw, center_y),
+            'h_align': 'left',
+            'v_align': 'center',
+            'size': (0, 0),
+            'scale': eff_scale,
+            'color': core_col,
+            'maxwidth': max_w,
+            'shadow': 0.0,
+            'flatness': 1.0,
+        }
+        if draw_controller is not None:
+            kw_t['draw_controller'] = draw_controller
+        created.append(bui.textwidget(**kw_t))
+    return created
+
+
+def _apw_play_highlight_sound() -> None:
+    global _apw_last_hl_sound_ts
+    now = time.monotonic()
+    if now - _apw_last_hl_sound_ts < 1.2:
+        return
+    _apw_last_hl_sound_ts = now
+    try:
+        bui.getsound('dingSmallHigh').play()
+    except Exception:
+        try:
+            bui.getsound('click01').play()
+        except Exception:
+            pass
+
+
+def _apw_get_window_size_mode() -> str:
+    val = str(babase.app.config.get('APW_Window_Size', 'small') or 'small').strip().lower()
+    return val if val in ('small', 'medium', 'large') else 'small'
+
+
+def _apw_get_ui_element_scale() -> float:
+    mode = _apw_get_window_size_mode()
+    if mode == 'medium':
+        return 1.09
+    if mode == 'large':
+        return 1.18
+    return 1.00
+
+
+def _apw_get_window_geometry(uiscale) -> tuple:
+    """Return (width, height, scale, stack_offset) for the selected Party Window size preset."""
+    mode = _apw_get_window_size_mode()
+    if mode == 'medium':
+        if uiscale is babase.UIScale.SMALL:
+            return 590, 428, 1.56, (-6, -4)
+        if uiscale is babase.UIScale.MEDIUM:
+            return 595, 535, 1.24, (175, 0)
+        return 595, 635, 1.02, (265, 10)
+    if mode == 'large':
+        if uiscale is babase.UIScale.SMALL:
+            return 668, 444, 1.54, (-4, -2)
+        if uiscale is babase.UIScale.MEDIUM:
+            return 668, 565, 1.25, (140, 0)
+        return 668, 660, 1.06, (230, 5)
+    if uiscale is babase.UIScale.SMALL:
+        return 520, 405, 1.56, (-6, -6)
+    if uiscale is babase.UIScale.MEDIUM:
+        return 520, 505, 1.20, (210, 0)
+    return 520, 615, 0.95, (300, 15)
+
+
 def _apw_format_reply_prefix(raw_msg: str) -> str:
     parts = str(raw_msg or '').split(":", 1)
     sender = _apw_clean_name(parts[0]).strip(" '\"")
-    if not sender:
-        return ""
+    include_name = _apw_reply_include_name()
     body = _apw_clean_name(parts[1]).strip() if len(parts) > 1 else ""
+    if not sender and not body:
+        return ""
     words = body.split()
     if not words:
-        return f"{sender}: "
+        return f"{sender}: " if (include_name and sender) else ""
     snippet = " ".join(words[:4]) + ("....." if len(words) > 4 else "")
-    return f"{sender}: {snippet} "
+    if include_name and sender:
+        return f"{sender}: {snippet} "
+    return f"{snippet} "
 
 
 _APW_CHAT_PALETTE = [
@@ -2653,6 +3143,11 @@ class AlphaPartyWindow(bui.Window):
         self._refresh_sorry_btn()
 
         _apw_active_window_ref = weakref.ref(self)
+        try:
+            if getattr(babase.app, 'classic', None) is not None and hasattr(babase.app.classic, 'party_window'):
+                babase.app.classic.party_window = weakref.ref(self)
+        except Exception:
+            pass
         self._refresh_header_players(force=True)
 
         msgs = _apw_sync_session_history()
@@ -2662,6 +3157,7 @@ class AlphaPartyWindow(bui.Window):
                 self._add_msg(msg, ignore_mute=True)
         else:
             self._render_empty_chat_banner()
+        self._synced_chat_total = _apw_session_total_count
 
         self._scroll_to_bottom()
         babase.apptimer(0.05, babase.WeakCallStrict(self._scroll_to_bottom))
@@ -2673,27 +3169,33 @@ class AlphaPartyWindow(bui.Window):
         self._ping_hint_timer = babase.AppTimer(0.15, babase.WeakCallStrict(self._refresh_input_ping_hint), repeat=True)
         self._update()
 
-    def _toggle_ui_style(self) -> None:
-        nxt = 'glass' if self._ui_style == 'clay' else 'clay'
-        babase.app.config['APW_UI_Style'] = nxt
-        babase.app.config.commit()
+    def _reopen_window(self) -> None:
         origin = getattr(self, '_origin_ref', (0, 0))
         self.close()
+
         def _reopen():
             try:
                 AlphaPartyWindow(origin=origin)
             except Exception:
                 pass
+
         babase.apptimer(0.05, _reopen)
+
+    def _toggle_ui_style(self) -> None:
+        nxt = 'glass' if self._ui_style == 'clay' else 'clay'
+        babase.app.config['APW_UI_Style'] = nxt
+        babase.app.config.commit()
+        self._reopen_window()
         bui.screenmessage(
             f"Switched to {'Clay (Classic)' if nxt == 'clay' else 'Glass (Modern)'} UI",
             color=(0.45, 1.0, 0.70))
 
     def _build_clay_ui(self, origin: Sequence[float] = (0, 0)) -> None:
         uiscale = bui.app.ui_v1.uiscale
-        self._width = _W = 520
-        self._height = _H = (405 if uiscale is babase.UIScale.SMALL else
-                             505 if uiscale is babase.UIScale.MEDIUM else 615)
+        k = self._ui_k = _apw_get_ui_element_scale()
+        _W, _H, win_scale, win_offset = _apw_get_window_geometry(uiscale)
+        self._width = _W
+        self._height = _H
 
         bui.Window.__init__(self, root_widget=bui.containerwidget(
             size=(_W, _H),
@@ -2702,33 +3204,37 @@ class AlphaPartyWindow(bui.Window):
             parent=bui.get_special_widget('overlay_stack'),
             on_outside_click_call=self.close_with_sound,
             scale_origin_stack_offset=origin,
-            scale=(1.56 if uiscale is babase.UIScale.SMALL else
-                   1.20 if uiscale is babase.UIScale.MEDIUM else 0.95),
-            stack_offset=((-6, -6) if uiscale is babase.UIScale.SMALL else
-                          (210, 0) if uiscale is babase.UIScale.MEDIUM else (300, 15))))
+            scale=win_scale,
+            stack_offset=win_offset))
 
         r, g, b = self._bg_color
         btn_tint = (max(0.15, r * 0.85), max(0.18, g * 0.85), max(0.18, b * 0.85))
         t_on = _apw_get_translate_cfg()["enabled"]
 
         # Slim interior safe inset inside BombSquad Clay rocky frame; scroll uses full interior width
-        PAD_X = 26
+        PAD_X = round(26 * k)
+        top_btn_h = round(30 * k)
+        close_w = round(34 * k)
+        gear_w = round(34 * k)
+        sorry_w = round(48 * k)
+        srv_w = round(30 * k)
+        hgap = round(8 * k)
+
         self._left_x = PAD_X
         self._right_x = _W - PAD_X
         self._content_w = _W - PAD_X * 2
         self._scroll_width = self._content_w
-        self._header_y = _H - 54
-        self._base_tab_y = _H - 54
-        self._header_max_w = _W - 220
+        top_y = _H - round(20 + top_btn_h)
+        self._header_y = top_y - 4
+        self._base_tab_y = top_y - 4
 
-        top_y = _H - 50
         self._close_button = bui.buttonwidget(
             parent=self._root_widget,
             position=(PAD_X, top_y),
-            size=(34, 30),
+            size=(close_w, top_btn_h),
             button_type='square',
             label='✕',
-            text_scale=0.72,
+            text_scale=0.72 * k,
             color=(0.72, 0.24, 0.24),
             textcolor=(1.0, 0.95, 0.95),
             autoselect=True,
@@ -2742,17 +3248,18 @@ class AlphaPartyWindow(bui.Window):
             on_activate_call=self.close)
         bui.containerwidget(edit=self._root_widget, cancel_button=self._cancel_button)
 
-        gear_x = _W - PAD_X - 34
-        sorry_x = gear_x - 8 - 48
-        srv_x = sorry_x - 8 - 30
+        gear_x = _W - PAD_X - gear_w
+        sorry_x = gear_x - hgap - sorry_w
+        srv_x = sorry_x - hgap - srv_w
+        self._header_max_w = max(110, srv_x - (PAD_X + close_w + round(8 * k)))
 
         srv_btn = bui.buttonwidget(
             parent=self._root_widget,
             position=(srv_x, top_y),
-            size=(30, 30),
+            size=(srv_w, top_btn_h),
             button_type='square',
             label='★',
-            text_scale=0.80,
+            text_scale=0.80 * k,
             color=(0.65, 0.48, 0.14),
             textcolor=(1.0, 0.92, 0.35),
             autoselect=True,
@@ -2762,10 +3269,10 @@ class AlphaPartyWindow(bui.Window):
         self._sorry_button_clay = bui.buttonwidget(
             parent=self._root_widget,
             position=(sorry_x, top_y),
-            size=(48, 30),
+            size=(sorry_w, top_btn_h),
             button_type='square',
             label='Sorry!',
-            text_scale=0.54,
+            text_scale=0.54 * k,
             color=(0.55, 0.38, 0.20),
             textcolor=(1.0, 0.92, 0.72),
             autoselect=True,
@@ -2775,10 +3282,10 @@ class AlphaPartyWindow(bui.Window):
         self._menu_button = bui.buttonwidget(
             parent=self._root_widget,
             position=(gear_x, top_y),
-            size=(34, 30),
+            size=(gear_w, top_btn_h),
             button_type='square',
             label='⚙',
-            text_scale=0.72,
+            text_scale=0.72 * k,
             color=btn_tint,
             textcolor=(0.92, 0.98, 0.92),
             autoselect=True,
@@ -2787,43 +3294,47 @@ class AlphaPartyWindow(bui.Window):
 
         info = bs.get_connection_to_host_info_2()
         title = info.get("name", "Party") if isinstance(info, dict) else (getattr(info, "name", "Party") if info else "Party")
-        title_cx = (PAD_X + 36 + srv_x) * 0.5
+        title_cx = (PAD_X + close_w + 2 + srv_x) * 0.5
         self._title_text = bui.textwidget(
             parent=self._root_widget,
-            scale=0.82,
+            scale=0.82 * k,
             color=(0.96, 1.0, 0.68),
             text=title,
             size=(0, 0),
-            position=(title_cx, top_y + 15),
+            position=(title_cx, top_y + top_btn_h * 0.5),
             selectable=False,
-            maxwidth=max(110, srv_x - (PAD_X + 42)),
+            maxwidth=self._header_max_w,
             h_align='center', v_align='center')
 
-        # Uniform bottom input bar inside rocky bezel (Quick & Emoji match Send visual size; clear gaps)
+        # Uniform bottom input bar inside rocky bezel scaled proportionally with k
         INP_Y = 26
-        BTN_H = 28
-        TF_H = 26
-        QUICK_W = 52
-        ICON_BTN_W = 36
-        SEND_W = 54
-        GAP = 6
+        BTN_H = round(28 * k)
+        TF_H = round(26 * k)
+        QUICK_W = round(52 * k)
+        ICON_BTN_W = round(36 * k)
+        SEND_W = round(54 * k)
+        GAP = round(6 * k)
 
-        # Sculpted clay dock chunk behind ▲ / ▼ attached outside left border next to Quick
+        # Sculpted clay dock chunk behind bigger ▲ / ▼ attached outside left border next to Quick
+        nav_s = round(30 * k)
+        nav_gap = round(5 * k)
+        chunk_px = round(8 * k)
+        chunk_py = round(6 * k)
         self._clay_nav_chunk = bui.containerwidget(
             parent=self._root_widget,
-            position=(-18, INP_Y - 12),
-            size=(44, 66),
+            position=(-round(24 * k), INP_Y - round(10 * k)),
+            size=(nav_s + round(20 * k), nav_s * 2 + nav_gap + chunk_py * 2 + 1),
             background=True,
             color=self._bg_color)
         up_b = bui.buttonwidget(
-            parent=self._clay_nav_chunk, position=(8, 35), size=(24, 24),
-            button_type='square', label='▲', text_scale=0.46,
+            parent=self._clay_nav_chunk, position=(chunk_px, chunk_py + nav_s + nav_gap), size=(nav_s, nav_s),
+            button_type='square', label='▲', text_scale=0.54 * k,
             color=btn_tint, textcolor=(0.82, 0.96, 1.0),
             autoselect=False, extra_touch_border_scale=0.25,
             on_activate_call=babase.CallPartial(self._nav_chat_msg, -1))
         dn_b = bui.buttonwidget(
-            parent=self._clay_nav_chunk, position=(8, 6), size=(24, 24),
-            button_type='square', label='▼', text_scale=0.46,
+            parent=self._clay_nav_chunk, position=(chunk_px, chunk_py), size=(nav_s, nav_s),
+            button_type='square', label='▼', text_scale=0.54 * k,
             color=btn_tint, textcolor=(0.82, 0.96, 1.0),
             autoselect=False, extra_touch_border_scale=0.25,
             on_activate_call=babase.CallPartial(self._nav_chat_msg, 1))
@@ -2835,7 +3346,7 @@ class AlphaPartyWindow(bui.Window):
             size=(QUICK_W, BTN_H),
             button_type='square',
             label='Quick',
-            text_scale=0.60,
+            text_scale=0.60 * k,
             color=btn_tint,
             textcolor=(0.92, 0.96, 1.0),
             autoselect=True,
@@ -2851,7 +3362,7 @@ class AlphaPartyWindow(bui.Window):
             size=(ICON_BTN_W, BTN_H),
             button_type='square',
             label=_q_icon,
-            text_scale=get_emoji_scale(_q_icon) * 0.94,
+            text_scale=get_emoji_scale(_q_icon) * 0.94 * k,
             color=btn_tint,
             textcolor=(1.0, 0.92, 0.55),
             autoselect=True,
@@ -2863,7 +3374,7 @@ class AlphaPartyWindow(bui.Window):
         field_x = x_cur + 4
         send_x = _W - PAD_X - SEND_W
         field_box_w = send_x - 8 - field_x
-        cs = 0.65
+        cs = 0.65 * k
         eff_tf_w = field_box_w / cs
         eff_tf_h = TF_H / cs
 
@@ -2886,7 +3397,7 @@ class AlphaPartyWindow(bui.Window):
             size=(0, 0),
             position=(field_x + field_box_w * 0.5, INP_Y + BTN_H * 0.5),
             h_align='center', v_align='center',
-            scale=0.50,
+            scale=0.50 * k,
             selectable=False,
             flatness=1.0,
             shadow=0.2,
@@ -2900,7 +3411,7 @@ class AlphaPartyWindow(bui.Window):
             size=(SEND_W, BTN_H),
             button_type='square',
             label='Send',
-            text_scale=0.60,
+            text_scale=0.60 * k,
             color=(0.20, 0.56, 0.30),
             textcolor=(0.92, 1.0, 0.92),
             autoselect=True,
@@ -2908,11 +3419,12 @@ class AlphaPartyWindow(bui.Window):
             on_activate_call=self._send_chat_message)
 
         # Dock 👥, 🌐, Copy, Reply OUTSIDE right border, joined flush into the rocky outer rim
-        rx_out = _W - 10
-        s_bw = 38
-        s_bh = 28 if uiscale is babase.UIScale.SMALL else (34 if uiscale is babase.UIScale.MEDIUM else 38)
-        s_gap = 6 if uiscale is babase.UIScale.SMALL else 8
-        s_y0 = INP_Y + BTN_H + 6
+        rx_out = _W - round(10 * k)
+        s_bw = round(38 * k)
+        base_bh = 28 if uiscale is babase.UIScale.SMALL else (34 if uiscale is babase.UIScale.MEDIUM else 38)
+        s_bh = round(base_bh * k)
+        s_gap = round((6 if uiscale is babase.UIScale.SMALL else 8) * k)
+        s_y0 = INP_Y + BTN_H + round(6 * k)
 
         def _ry(slot_from_bottom: int) -> float:
             return s_y0 + slot_from_bottom * (s_bh + s_gap)
@@ -2928,7 +3440,7 @@ class AlphaPartyWindow(bui.Window):
             autoselect=False,
             extra_touch_border_scale=0.30,
             on_activate_call=babase.CallPartial(self._open_player_lists_window, "online"))
-        tools_ico_s = 20
+        tools_ico_s = round(20 * k)
         tools_ico = bui.imagewidget(
             parent=self._root_widget,
             position=(rx_out + (s_bw - tools_ico_s) * 0.5, tools_y + (s_bh - tools_ico_s) * 0.5),
@@ -2939,38 +3451,47 @@ class AlphaPartyWindow(bui.Window):
 
         tr_b = bui.buttonwidget(
             parent=self._root_widget, position=(rx_out, _ry(2)), size=(s_bw, s_bh),
-            button_type='square', label='🌐', text_scale=0.58,
+            button_type='square', label='🌐', text_scale=0.58 * k,
             color=(0.18, 0.58, 0.34) if t_on else btn_tint,
             textcolor=(0.85, 1.0, 0.88) if t_on else (0.85, 0.90, 0.96),
             autoselect=False, extra_touch_border_scale=0.30,
             on_activate_call=self._toggle_whole_chat_translate)
         cp_b = bui.buttonwidget(
             parent=self._root_widget, position=(rx_out, _ry(1)), size=(s_bw, s_bh),
-            button_type='square', label='Copy', text_scale=0.44,
+            button_type='square', label='Copy', text_scale=0.44 * k,
             color=btn_tint, textcolor=(0.90, 0.96, 1.0),
             autoselect=False, extra_touch_border_scale=0.30,
             on_activate_call=self._copy_selected_chat_msg)
         rp_b = bui.buttonwidget(
             parent=self._root_widget, position=(rx_out, _ry(0)), size=(s_bw, s_bh),
-            button_type='square', label='Reply', text_scale=0.44,
+            button_type='square', label='Reply', text_scale=0.44 * k,
             color=(0.20, 0.50, 0.32), textcolor=(0.90, 1.0, 0.92),
             autoselect=False, extra_touch_border_scale=0.30,
             on_activate_call=self._reply_selected_chat_msg)
 
-        # History button outside right border near TOP-RIGHT corner of the chat area
+        self._full_scroll_bottom = INP_Y + BTN_H + 8
+        self._chat_nav_scroll_bottom = self._full_scroll_bottom
+        self._scroll_top = top_y - 6
+
+        # History button outside right border & Rejoin button shifted downward on left border
+        hist_y = self._scroll_top - s_bh - round(12 * k)
         hist_b = bui.buttonwidget(
-            parent=self._root_widget, position=(rx_out, _H - 96), size=(s_bw, s_bh),
-            button_type='square', label='🕒', text_scale=0.60,
+            parent=self._root_widget, position=(rx_out, hist_y), size=(s_bw, s_bh),
+            button_type='square', label='🕒', text_scale=0.60 * k,
             color=(0.24, 0.30, 0.48), textcolor=(0.92, 0.96, 1.0),
             autoselect=False, extra_touch_border_scale=0.35,
             on_activate_call=self._open_server_history_window)
+        lx_out = -round(28 * k)
+        rejoin_y = hist_y - round(48 * k)
+        rejoin_b = bui.buttonwidget(
+            parent=self._root_widget, position=(lx_out, rejoin_y), size=(s_bw, s_bh),
+            button_type='square', label='Rejoin', text_scale=0.40 * k,
+            color=(0.18, 0.34, 0.48), textcolor=(0.90, 0.98, 1.0),
+            autoselect=False, extra_touch_border_scale=0.35,
+            on_activate_call=self._rejoin_current_server)
 
         self._chat_auto_trans_clay_btn = tr_b
-        self._clay_side_buttons.extend([srv_btn, self._clay_nav_chunk, up_b, dn_b, hist_b, tools_btn, tools_ico, tr_b, cp_b, rp_b])
-
-        self._full_scroll_bottom = INP_Y + BTN_H + 8
-        self._chat_nav_scroll_bottom = self._full_scroll_bottom
-        self._scroll_top = _H - 56
+        self._clay_side_buttons.extend([srv_btn, self._clay_nav_chunk, up_b, dn_b, rejoin_b, hist_b, tools_btn, tools_ico, tr_b, cp_b, rp_b])
 
         self._scroll_bg = None
         self._scroll_borders = []
@@ -2989,13 +3510,11 @@ class AlphaPartyWindow(bui.Window):
         bui.containerwidget(edit=self._root_widget, selected_child=self._text_field)
 
     def _build_glass_ui(self, origin: Sequence[float] = (0, 0)) -> None:
-        self._width = 520
         uiscale = bui.app.ui_v1.uiscale
-        self._height = (405 if uiscale is babase.UIScale.SMALL else
-                        505 if uiscale is babase.UIScale.MEDIUM else 615)
-
-        _W = self._width
-        _H = self._height
+        k = self._ui_k = _apw_get_ui_element_scale()
+        _W, _H, win_scale, win_offset = _apw_get_window_geometry(uiscale)
+        self._width = _W
+        self._height = _H
         _hw = _W * 0.5
         _hh = _H * 0.5
 
@@ -3007,10 +3526,8 @@ class AlphaPartyWindow(bui.Window):
             parent=bui.get_special_widget('overlay_stack'),
             on_outside_click_call=self.close_with_sound,
             scale_origin_stack_offset=origin,
-            scale=(1.56 if uiscale is babase.UIScale.SMALL else
-                   1.20 if uiscale is babase.UIScale.MEDIUM else 0.95),
-            stack_offset=((-6, -6) if uiscale is babase.UIScale.SMALL else
-                          (210, 0) if uiscale is babase.UIScale.MEDIUM else (300, 15))))
+            scale=win_scale,
+            stack_offset=win_offset))
 
         _r, _g, _b = self._bg_color
         _OL = self._outline_color
@@ -3033,13 +3550,13 @@ class AlphaPartyWindow(bui.Window):
         self._left_x = LEFT_X = -_hw + PAD
         self._right_x = RIGHT_X = _hw - PAD
 
-        HEADER_Y = _hh - 46
-        BTN_H_TOP = 34
-        CLOSE_W = 36
-        GEAR_W = 36
-        SORRY_W = 54
-        SRV_W = 34
-        HGAP = 6
+        BTN_H_TOP = round(34 * k)
+        HEADER_Y = _hh - round(12 + BTN_H_TOP)
+        CLOSE_W = round(36 * k)
+        GEAR_W = round(36 * k)
+        SORRY_W = round(54 * k)
+        SRV_W = round(34 * k)
+        HGAP = round(6 * k)
 
         self._header_track = _draw_panel_bg(
             parent=self._root_widget,
@@ -3077,7 +3594,7 @@ class AlphaPartyWindow(bui.Window):
             parent=self._root_widget,
             position=(LEFT_X + 4, HEADER_Y),
             size=(CLOSE_W, BTN_H_TOP),
-            label='✕', text_scale=0.82,
+            label='✕', text_scale=0.82 * k,
             bg_color=(0.18, 0.08, 0.09),
             opacity=0.35,
             text_color=(1.0, 0.55, 0.55),
@@ -3101,7 +3618,7 @@ class AlphaPartyWindow(bui.Window):
             parent=self._root_widget,
             position=(srv_x, HEADER_Y),
             size=(SRV_W, BTN_H_TOP),
-            label='★', text_scale=0.82,
+            label='★', text_scale=0.82 * k,
             bg_color=(0.24, 0.18, 0.06),
             opacity=0.48,
             text_color=(1.0, 0.92, 0.35),
@@ -3116,7 +3633,7 @@ class AlphaPartyWindow(bui.Window):
             parent=self._root_widget,
             position=(sorry_x, HEADER_Y),
             size=(SORRY_W, BTN_H_TOP),
-            label='Sorry!', text_scale=0.56,
+            label='Sorry!', text_scale=0.56 * k,
             bg_color=(0.24, 0.16, 0.10),
             opacity=0.38,
             text_color=(1.0, 0.88, 0.60),
@@ -3131,7 +3648,7 @@ class AlphaPartyWindow(bui.Window):
             parent=self._root_widget,
             position=(gear_x, HEADER_Y),
             size=(GEAR_W, BTN_H_TOP),
-            label='⚙', text_scale=0.82,
+            label='⚙', text_scale=0.82 * k,
             bg_color=(0.10, 0.13, 0.18),
             opacity=0.35,
             text_color=(0.85, 0.95, 0.90),
@@ -3151,7 +3668,7 @@ class AlphaPartyWindow(bui.Window):
         self._header_max_w = max(120, (srv_x - 10) - (LEFT_X + CLOSE_W + 14))
         self._title_text = bui.textwidget(
             parent=self._root_widget,
-            scale=0.92,
+            scale=0.92 * k,
             color=(0.98, 1.0, 0.65),
             text=title,
             size=(0, 0),
@@ -3167,11 +3684,11 @@ class AlphaPartyWindow(bui.Window):
         self._tab_servers = None
 
         INP_Y = -_hh + 10
-        BTN_H = 30
-        QUICK_W = 54
-        ICON_BTN_W = 36
-        SEND_W = 56
-        GAP = 6
+        BTN_H = round(30 * k)
+        QUICK_W = round(54 * k)
+        ICON_BTN_W = round(36 * k)
+        SEND_W = round(56 * k)
+        GAP = round(6 * k)
 
         self._bottom_dock = _draw_panel_bg(
             parent=self._root_widget,
@@ -3187,7 +3704,7 @@ class AlphaPartyWindow(bui.Window):
             parent=self._root_widget,
             position=(LEFT_X + 2, INP_Y),
             size=(QUICK_W, BTN_H),
-            label='Quick', text_scale=0.62,
+            label='Quick', text_scale=0.62 * k,
             bg_color=(0.12, 0.18, 0.26),
             opacity=0.38,
             text_color=(0.88, 0.94, 1.0),
@@ -3204,7 +3721,7 @@ class AlphaPartyWindow(bui.Window):
             parent=self._root_widget,
             position=(LEFT_X + 2 + QUICK_W + GAP, INP_Y),
             size=(ICON_BTN_W, BTN_H),
-            label=_q_icon, text_scale=get_emoji_scale(_q_icon) * 0.94,
+            label=_q_icon, text_scale=get_emoji_scale(_q_icon) * 0.94 * k,
             text_y_offset=get_emoji_y_offset(_q_icon),
             bg_color=(0.12, 0.18, 0.28),
             opacity=0.40,
@@ -3225,25 +3742,27 @@ class AlphaPartyWindow(bui.Window):
             x=field_x, y=INP_Y, w=field_box_w, h=BTN_H,
             color=(0.02, 0.04, 0.07), opacity=0.65)
 
+        tf_cs = k
         self._text_field = bui.textwidget(
             parent=self._root_widget,
             editable=True,
-            size=(field_box_w - 4, BTN_H),
+            size=((field_box_w - 4) / tf_cs, BTN_H / tf_cs),
             position=(field_x + 2, INP_Y),
             text=draft_chat_text,
-            maxwidth=field_box_w - 10,
+            maxwidth=(field_box_w - 10) / tf_cs,
             shadow=0.3,
             flatness=1.0,
             description=babase.Lstr(resource=self._r + '.chatMessageText'),
             autoselect=True,
-            v_align='center')
+            v_align='center',
+            corner_scale=tf_cs)
 
         self._empty_ping_hint = bui.textwidget(
             parent=self._root_widget,
             size=(0, 0),
             position=(field_x + field_box_w * 0.5, INP_Y + BTN_H * 0.5),
             h_align='center', v_align='center',
-            scale=0.52,
+            scale=0.52 * k,
             selectable=False,
             flatness=1.0,
             shadow=0.2,
@@ -3261,7 +3780,7 @@ class AlphaPartyWindow(bui.Window):
             parent=self._root_widget,
             position=(send_x, INP_Y),
             size=(SEND_W, BTN_H),
-            label='Send', text_scale=0.62,
+            label='Send', text_scale=0.62 * k,
             bg_color=(0.10, 0.30, 0.20),
             opacity=0.45,
             text_color=(0.85, 1.0, 0.88),
@@ -3330,36 +3849,47 @@ class AlphaPartyWindow(bui.Window):
         self._destroy_chat_nav_bar()
         if getattr(self, '_ui_style', 'glass') == 'clay' or self.active_tab != "chat":
             return
+        k = getattr(self, '_ui_k', _apw_get_ui_element_scale())
         ol = getattr(self, '_outline_color', (0.4, 1.0, 0.5))
         t_on = _apw_get_translate_cfg()["enabled"]
         _hw = self._width * 0.5
         _hh = self._height * 0.5
         inp_y = -_hh + 10
 
-        # Square ▲ / ▼ buttons attached outside left border next to Quick
+        nav_s = round(30 * k)
+        nav_x = -_hw - (nav_s + 2)
+        nav_gap = round(5 * k)
+        # Bigger square ▲ / ▼ buttons attached outside left border next to Quick
         up_gb = GlassButton(
-            parent=self._root_widget, position=(-_hw - 26, inp_y + 24), size=(24, 24),
-            label='▲', text_scale=0.48, bg_color=(0.08, 0.12, 0.18), opacity=0.82,
+            parent=self._root_widget, position=(nav_x, inp_y + nav_s + nav_gap - 4), size=(nav_s, nav_s),
+            label='▲', text_scale=0.54 * k, bg_color=(0.08, 0.12, 0.18), opacity=0.82,
             text_color=(0.75, 0.94, 1.0), border=True, border_color=ol, border_opacity=0.72, border_thickness=1.1,
             touch_border_scale=0.35, on_activate_call=babase.CallPartial(self._nav_chat_msg, -1))
         dn_gb = GlassButton(
-            parent=self._root_widget, position=(-_hw - 26, inp_y - 5), size=(24, 24),
-            label='▼', text_scale=0.48, bg_color=(0.08, 0.12, 0.18), opacity=0.82,
+            parent=self._root_widget, position=(nav_x, inp_y - 4), size=(nav_s, nav_s),
+            label='▼', text_scale=0.54 * k, bg_color=(0.08, 0.12, 0.18), opacity=0.82,
             text_color=(0.75, 0.94, 1.0), border=True, border_color=ol, border_opacity=0.72, border_thickness=1.1,
             touch_border_scale=0.35, on_activate_call=babase.CallPartial(self._nav_chat_msg, 1))
 
         # Attached right-border buttons matching Clay UI (History near top-right corner of chat; 👥/🌐/Copy/Reply at bottom-right)
         rx_out = _hw + 2
-        sb_w = 38
-        sb_h = 28
-        sb_gap = 6
-        s_y0 = self._full_scroll_bottom + 4
+        sb_w = round(38 * k)
+        sb_h = round(28 * k)
+        sb_gap = round(6 * k)
+        s_y0 = self._full_scroll_bottom + round(4 * k)
 
+        hist_y = self._scroll_top - sb_h - round(8 * k)
         hist_gb = GlassButton(
-            parent=self._root_widget, position=(rx_out, _hh - 96), size=(sb_w, sb_h),
-            label='🕒', text_scale=0.60, bg_color=(0.12, 0.16, 0.28), opacity=0.84,
+            parent=self._root_widget, position=(rx_out, hist_y), size=(sb_w, sb_h),
+            label='🕒', text_scale=0.60 * k, bg_color=(0.12, 0.16, 0.28), opacity=0.84,
             text_color=(0.92, 0.96, 1.0), border=True, border_color=(0.55, 0.80, 1.0), border_opacity=0.78, border_thickness=1.1,
             touch_border_scale=0.40, on_activate_call=self._open_server_history_window)
+        rejoin_y = hist_y - round(48 * k)
+        rejoin_gb = GlassButton(
+            parent=self._root_widget, position=(-_hw - sb_w - 2, rejoin_y), size=(sb_w, sb_h),
+            label='Rejoin', text_scale=0.40 * k, bg_color=(0.10, 0.22, 0.34), opacity=0.84,
+            text_color=(0.88, 0.96, 1.0), border=True, border_color=(0.45, 0.80, 1.0), border_opacity=0.78, border_thickness=1.1,
+            touch_border_scale=0.35, on_activate_call=self._rejoin_current_server)
 
         tools_y = s_y0 + 3 * (sb_h + sb_gap)
         tools_gb = GlassButton(
@@ -3367,17 +3897,18 @@ class AlphaPartyWindow(bui.Window):
             label='', bg_color=(0.08, 0.12, 0.18), opacity=0.84,
             border=True, border_color=ol, border_opacity=0.75, border_thickness=1.1,
             touch_border_scale=0.35, on_activate_call=babase.CallPartial(self._open_player_lists_window, "online"))
+        tools_ico_s = round(20 * k)
         tools_ico = bui.imagewidget(
             parent=self._root_widget,
-            position=(rx_out + (sb_w - 20) * 0.5, tools_y + (sb_h - 20) * 0.5),
-            size=(20, 20),
+            position=(rx_out + (sb_w - tools_ico_s) * 0.5, tools_y + (sb_h - tools_ico_s) * 0.5),
+            size=(tools_ico_s, tools_ico_s),
             texture=bui.gettexture('usersButton'),
             color=(1.0, 1.0, 1.0),
             draw_controller=tools_gb.widget)
 
         tr_gb = GlassButton(
             parent=self._root_widget, position=(rx_out, s_y0 + 2 * (sb_h + sb_gap)), size=(sb_w, sb_h),
-            label='🌐', text_scale=0.58,
+            label='🌐', text_scale=0.58 * k,
             bg_color=(0.12, 0.38, 0.24) if t_on else (0.08, 0.12, 0.18),
             opacity=0.86 if t_on else 0.80,
             text_color=(0.70, 1.0, 0.80) if t_on else (0.78, 0.88, 0.96),
@@ -3387,18 +3918,18 @@ class AlphaPartyWindow(bui.Window):
             on_activate_call=self._toggle_whole_chat_translate)
         cp_gb = GlassButton(
             parent=self._root_widget, position=(rx_out, s_y0 + (sb_h + sb_gap)), size=(sb_w, sb_h),
-            label='Copy', text_scale=0.46, bg_color=(0.10, 0.20, 0.30), opacity=0.84,
+            label='Copy', text_scale=0.46 * k, bg_color=(0.10, 0.20, 0.30), opacity=0.84,
             text_color=(0.88, 0.96, 1.0), border=True, border_color=(0.45, 0.80, 1.0), border_opacity=0.75, border_thickness=1.1,
             touch_border_scale=0.35,
             on_activate_call=self._copy_selected_chat_msg)
         rp_gb = GlassButton(
             parent=self._root_widget, position=(rx_out, s_y0), size=(sb_w, sb_h),
-            label='Reply', text_scale=0.46, bg_color=(0.10, 0.28, 0.18), opacity=0.84,
+            label='Reply', text_scale=0.46 * k, bg_color=(0.10, 0.28, 0.18), opacity=0.84,
             text_color=(0.88, 1.0, 0.90), border=True, border_color=ol, border_opacity=0.80, border_thickness=1.1,
             touch_border_scale=0.35,
             on_activate_call=self._reply_selected_chat_msg)
 
-        self._chat_nav_widgets.extend([up_gb, dn_gb, hist_gb, tools_gb, tools_ico, tr_gb, cp_gb, rp_gb])
+        self._chat_nav_widgets.extend([up_gb, dn_gb, rejoin_gb, hist_gb, tools_gb, tools_ico, tr_gb, cp_gb, rp_gb])
         self._chat_auto_trans_gb = tr_gb
         self._chat_nav_label = None
 
@@ -3412,6 +3943,37 @@ class AlphaPartyWindow(bui.Window):
 
     def _update_chat_nav_label(self) -> None:
         pass
+
+    def _refresh_item_hl_spans(self, it: dict, disp: str) -> None:
+        for w in it.get("hl_widgets", []):
+            try:
+                w.delete()
+            except Exception:
+                pass
+        it["hl_widgets"] = []
+        row = it.get("row")
+        if not row:
+            return
+        hl_cfg = _apw_get_highlight_cfg()
+        if not hl_cfg.get("enabled", True):
+            return
+        spans = _apw_find_highlight_spans(disp, hl_cfg)
+        if not spans:
+            return
+        row_h = it.get("row_h", 20)
+        it["hl_widgets"] = _apw_build_span_glow_widgets(
+            parent=row,
+            disp=disp,
+            spans=spans,
+            base_x=it.get("base_x", 4),
+            center_y=row_h * 0.5,
+            row_h=row_h,
+            t_scale=it.get("t_scale", 0.58),
+            max_w=it.get("max_w", 200),
+            hl_col=hl_cfg["color"],
+            hl_int=hl_cfg["intensity"],
+            draw_controller=it.get("hit"),
+        )
 
     def _apply_chat_row_text(self, idx: int) -> None:
         if not (0 <= idx < len(self._chat_items)):
@@ -3427,6 +3989,10 @@ class AlphaPartyWindow(bui.Window):
             col = it["base_color"]
         try:
             bui.textwidget(edit=it["widget"], text=babase.Lstr(value=disp), color=col)
+        except Exception:
+            pass
+        try:
+            self._refresh_item_hl_spans(it, disp)
         except Exception:
             pass
 
@@ -3518,6 +4084,8 @@ class AlphaPartyWindow(bui.Window):
             my_name = ''
         for idx, it in enumerate(self._chat_items):
             msg = it["msg"]
+            is_hl, _ = _apw_match_highlight(msg)
+            it["highlighted"] = is_hl
             is_mention = bool(my_name and f"@{my_name}".lower() in msg.lower())
             if is_mention:
                 col = (1.0, 0.82, 0.35)
@@ -3575,6 +4143,49 @@ class AlphaPartyWindow(bui.Window):
             bui.clipboard_set_text(msg)
             bui.screenmessage("Copied message!", color=(0.3, 1.0, 0.5))
 
+    def _rejoin_current_server(self) -> None:
+        info = bs.get_connection_to_host_info_2()
+        addr = ''
+        port = 43210
+        if isinstance(info, dict):
+            addr = str(info.get('address') or '').strip()
+            try:
+                port = int(info.get('port') or 43210)
+            except Exception:
+                port = 43210
+        elif info is not None:
+            addr = str(getattr(info, 'address', '') or '').strip()
+            try:
+                port = int(getattr(info, 'port', 43210) or 43210)
+            except Exception:
+                port = 43210
+        if not addr and ((ip_add and ip_add != "127.0.0.1") or info is not None):
+            addr = str(ip_add or '').strip()
+            try:
+                port = int(p_port or 43210)
+            except Exception:
+                port = 43210
+        if not addr:
+            bui.screenmessage("Not connected to a remote server!", color=(1.0, 0.45, 0.35))
+            return
+        try:
+            self.close()
+        except Exception:
+            pass
+        try:
+            if bs.get_connection_to_host_info_2():
+                bs.disconnect_from_host()
+        except Exception:
+            pass
+
+        def _do_reconnect():
+            try:
+                bs.connect_to_party(addr, port=port, print_progress=True)
+            except Exception as e:
+                bui.screenmessage(f"Rejoin failed: {e}", color=(1.0, 0.35, 0.35))
+
+        babase.apptimer(0.18, _do_reconnect)
+
     def _reply_selected_chat_msg(self) -> None:
         if not (0 <= self._selected_chat_idx < len(self._chat_items)):
             if not self._chat_items:
@@ -3586,14 +4197,34 @@ class AlphaPartyWindow(bui.Window):
         if rep_txt:
             bui.textwidget(edit=self._text_field, text=rep_txt)
             self._refresh_input_ping_hint()
-            sender = _apw_clean_name(msg.split(":", 1)[0]).strip(" '\"")
-            bui.screenmessage(f"Replying to {sender}", color=(0.45, 0.90, 1.0))
+
+    def _sync_missing_chats(self, play_alert: bool = False) -> None:
+        if self.active_tab != "chat" or not getattr(self, '_root_widget', None):
+            return
+        try:
+            _apw_sync_session_history()
+            prev_tot = getattr(self, '_synced_chat_total', _apw_session_total_count)
+            diff = _apw_session_total_count - prev_tot
+            if diff <= 0:
+                return
+            take = min(diff, len(_apw_session_chat_history), 50)
+            new_msgs = _apw_session_chat_history[-take:]
+            self._synced_chat_total = _apw_session_total_count
+            for m in new_msgs:
+                if not self._is_msg_muted(m):
+                    self._add_msg(m, ignore_mute=True, play_alert=play_alert)
+        except Exception:
+            pass
 
     def on_chat_message(self, msg: str) -> None:
         """Called by BombSquad when a new chat message arrives."""
         _apw_sync_session_history(extra_msg=msg)
-        if not self._is_msg_muted(msg):
-            self._add_msg(msg)
+        diff = _apw_session_total_count - getattr(self, '_synced_chat_total', _apw_session_total_count)
+        if diff > 0:
+            self._sync_missing_chats(play_alert=True)
+        else:
+            if not self._is_msg_muted(msg):
+                self._add_msg(msg, play_alert=True)
 
     def _rebuild_chat_after_unmute(self) -> None:
         """Re-populate visible chat chronologically so previously muted player chats appear on unmute."""
@@ -3608,6 +4239,7 @@ class AlphaPartyWindow(bui.Window):
             self._selected_chat_idx = -1
             self._chat_empty_holder = None
             msgs = _apw_sync_session_history()
+            self._synced_chat_total = _apw_session_total_count
             visible_msgs = [m for m in msgs if not self._is_msg_muted(m)]
             if visible_msgs:
                 for msg in visible_msgs[-50:]:
@@ -3626,25 +4258,27 @@ class AlphaPartyWindow(bui.Window):
         try:
             if getattr(self, '_chat_empty_holder', None) is not None:
                 return
+            k = getattr(self, '_ui_k', _apw_get_ui_element_scale())
             ol = getattr(self, '_outline_color', (0.4, 1.0, 0.5))
             box_w = self._scroll_width - 28
-            holder = bui.containerwidget(parent=self._columnwidget, size=(box_w, 120), background=False)
+            box_h = round(120 * k)
+            holder = bui.containerwidget(parent=self._columnwidget, size=(box_w, box_h), background=False)
             if getattr(self, '_ui_style', 'glass') != 'clay':
                 bui.imagewidget(
-                    parent=holder, size=(box_w - 24, 84), position=(12, 18),
+                    parent=holder, size=(box_w - 24, box_h - round(36 * k)), position=(12, round(18 * k)),
                     texture=bui.gettexture('softRect'), opacity=0.22,
                     color=(0.08, 0.14, 0.22))
-                _draw_border(holder, 12, 18, box_w - 24, 84, color=ol, opacity=0.35, thickness=1.0)
+                _draw_border(holder, 12, round(18 * k), box_w - 24, box_h - round(36 * k), color=ol, opacity=0.35, thickness=1.0)
             bui.textwidget(
-                parent=holder, position=(box_w * 0.5, 72), size=(0, 0),
+                parent=holder, position=(box_w * 0.5, box_h * 0.60), size=(0, 0),
                 h_align='center', v_align='center',
                 text='💬 Party Chat Ready',
-                scale=0.78, color=(0.88, 0.96, 1.0))
+                scale=0.78 * k, color=(0.88, 0.96, 1.0))
             bui.textwidget(
-                parent=holder, position=(box_w * 0.5, 44), size=(0, 0),
+                parent=holder, position=(box_w * 0.5, box_h * 0.37), size=(0, 0),
                 h_align='center', v_align='center',
                 text='Type a message below or tap Quick / Icons next to it',
-                scale=0.50, color=(0.72, 0.84, 0.94))
+                scale=0.50 * k, color=(0.72, 0.84, 0.94))
             self._chat_empty_holder = holder
         except Exception:
             pass
@@ -3668,6 +4302,7 @@ class AlphaPartyWindow(bui.Window):
             self._set_scroll_bottom(self._full_scroll_bottom + 2)
             self._build_chat_nav_bar()
         msgs = _apw_sync_session_history()
+        self._synced_chat_total = _apw_session_total_count
         visible_msgs = [m for m in msgs if not self._is_msg_muted(m)]
         if visible_msgs:
             for msg in visible_msgs[-50:]:
@@ -4064,12 +4699,6 @@ class AlphaPartyWindow(bui.Window):
         self._header_name_mode = nxt
         babase.app.config['APW_Header_Name_Mode'] = nxt
         babase.app.config.commit()
-        labels = {
-            'profile': 'Profile Names',
-            'account': 'Account Names',
-            'nickname': 'Nicknames',
-        }
-        bui.screenmessage(f"Showing: {labels.get(nxt, nxt)}", color=(0.4, 0.85, 1.0))
         self._refresh_header_players(force=True)
 
     def _refresh_header_players(self, force: bool = False) -> None:
@@ -4150,17 +4779,18 @@ class AlphaPartyWindow(bui.Window):
             p_col, _ = _apw_get_roster_colors()
             extra_h = 0
 
+            k = getattr(self, '_ui_k', _apw_get_ui_element_scale())
             if show_p:
                 n = len(roster)
                 cols = 1 if n <= 1 else (2 if n == 2 else 3)
                 rows = max(1, math.ceil(n / cols)) if n > 0 else 1
-                row_h = 21
-                row_gap = 5
+                row_h = round(21 * k)
+                row_gap = round(5 * k)
                 row_step = row_h + row_gap
-                box_h = rows * row_h + max(0, rows - 1) * row_gap + 6
+                box_h = rows * row_h + max(0, rows - 1) * row_gap + round(6 * k)
                 top_y = hy - 2
                 box_y = top_y - box_h
-                extra_h = box_h + 6
+                extra_h = box_h + round(6 * k)
 
                 if not is_clay:
                     self._header_players_box_bg = _draw_panel_bg(
@@ -4172,8 +4802,8 @@ class AlphaPartyWindow(bui.Window):
                         x=lx, y=box_y, w=cw, h=box_h,
                         color=ol, opacity=0.45, thickness=1.2)
 
-                    btn_w = 24
-                    btn_h = 24
+                    btn_w = round(24 * k)
+                    btn_h = round(24 * k)
                     btn_x = lx + 4
                     btn_y = box_y + (box_h - btn_h) * 0.5
                     self._header_refresh_gb = GlassButton(
@@ -4186,7 +4816,7 @@ class AlphaPartyWindow(bui.Window):
                         border=True, border_color=ol, border_opacity=0.75, border_thickness=1.0,
                         touch_border_scale=0.6,
                         on_activate_call=self._toggle_header_name_mode)
-                    ref_ico_s = 15
+                    ref_ico_s = round(15 * k)
                     ref_ico = bui.imagewidget(
                         parent=self._root_widget,
                         position=(btn_x + (btn_w - ref_ico_s) * 0.5, btn_y + (btn_h - ref_ico_s) * 0.5),
@@ -4199,8 +4829,8 @@ class AlphaPartyWindow(bui.Window):
                     right_pad = 4
                 else:
                     # Refresh button on the LEFT side of player pills (1:1 square icon)
-                    btn_w = 24
-                    btn_h = 24
+                    btn_w = round(24 * k)
+                    btn_h = round(24 * k)
                     btn_x = lx + 2
                     btn_y = box_y + (box_h - btn_h) * 0.5
                     r_v, g_v, b_v = self._bg_color
@@ -4215,7 +4845,7 @@ class AlphaPartyWindow(bui.Window):
                         autoselect=False,
                         extra_touch_border_scale=0.5,
                         on_activate_call=self._toggle_header_name_mode)
-                    ref_ico_s = 15
+                    ref_ico_s = round(15 * k)
                     ref_ico = bui.imagewidget(
                         parent=self._root_widget,
                         position=(btn_x + (btn_w - ref_ico_s) * 0.5, btn_y + (btn_h - ref_ico_s) * 0.5),
@@ -4232,7 +4862,7 @@ class AlphaPartyWindow(bui.Window):
                         parent=self._root_widget,
                         position=(lx + left_pad + (cw - left_pad - right_pad) * 0.5, box_y + box_h * 0.5), size=(0, 0),
                         h_align='center', v_align='center',
-                        text='No players connected', scale=0.50,
+                        text='No players connected', scale=0.50 * k,
                         color=(0.78, 0.86, 0.92) if is_clay else (0.62, 0.72, 0.84))
                     self._header_players_widgets.append(nw)
                 else:
@@ -4269,7 +4899,7 @@ class AlphaPartyWindow(bui.Window):
                             parent=self._root_widget,
                             bx=bx, by=by, cell_w=cell_w, row_h=row_h,
                             disp=disp, style_id=tag_style, is_host=is_host,
-                            t_scale=0.52, draw_controller=hit,
+                            t_scale=0.52 * k, draw_controller=hit,
                             anim_list=self._tag_anim_targets, anim_idx=idx,
                             text_color=(n_col if header_name_mode == 'nickname' else p_col))
                         bui.buttonwidget(
@@ -4284,31 +4914,34 @@ class AlphaPartyWindow(bui.Window):
                 cur_top = hy - extra_h
                 upd_extra = 0
                 if show_upd:
-                    upd_h = 30
+                    upd_h = round(30 * k)
                     upd_y = cur_top - upd_h - 2
                     upd_extra = upd_h + 6
+                    u_cw = round(30 * k)
+                    u_gw = round(64 * k)
+                    u_uw = round(70 * k)
                     rver = _apw_update_state.get("remote_version") or "New"
                     utxt = bui.textwidget(
                         parent=self._root_widget,
                         position=(lx + 6, upd_y + upd_h * 0.5), size=(0, 0),
                         h_align='left', v_align='center',
                         text=f"🔔 Update v{rver} available!",
-                        scale=0.52, color=(1.0, 0.92, 0.42), maxwidth=cw - 190)
+                        scale=0.52 * k, color=(1.0, 0.92, 0.42), maxwidth=cw - (u_cw + u_gw + u_uw + 26))
                     u_cls = bui.buttonwidget(
-                        parent=self._root_widget, position=(lx + cw - 32, upd_y + 2), size=(30, upd_h - 4),
-                        button_type='square', label='✕', text_scale=0.65,
+                        parent=self._root_widget, position=(lx + cw - u_cw - 2, upd_y + 2), size=(u_cw, upd_h - 4),
+                        button_type='square', label='✕', text_scale=0.65 * k,
                         color=(0.65, 0.22, 0.22), textcolor=(1, 0.9, 0.9),
                         extra_touch_border_scale=0.4,
                         on_activate_call=self._dismiss_update_banner)
                     u_gh = bui.buttonwidget(
-                        parent=self._root_widget, position=(lx + cw - 102, upd_y + 2), size=(64, upd_h - 4),
-                        button_type='square', label='GitHub', text_scale=0.55,
+                        parent=self._root_widget, position=(lx + cw - u_cw - u_gw - 8, upd_y + 2), size=(u_gw, upd_h - 4),
+                        button_type='square', label='GitHub', text_scale=0.55 * k,
                         color=(0.24, 0.42, 0.65), textcolor=(0.90, 0.96, 1.0),
                         extra_touch_border_scale=0.4,
                         on_activate_call=self._open_github_repo)
                     u_up = bui.buttonwidget(
-                        parent=self._root_widget, position=(lx + cw - 178, upd_y + 2), size=(70, upd_h - 4),
-                        button_type='square', label='Update', text_scale=0.58,
+                        parent=self._root_widget, position=(lx + cw - u_cw - u_gw - u_uw - 14, upd_y + 2), size=(u_uw, upd_h - 4),
+                        button_type='square', label='Update', text_scale=0.58 * k,
                         color=(0.20, 0.56, 0.30), textcolor=(0.90, 1.0, 0.92),
                         extra_touch_border_scale=0.4,
                         on_activate_call=self._start_manual_update_install)
@@ -4328,7 +4961,7 @@ class AlphaPartyWindow(bui.Window):
             cur_top = hy - extra_h
             upd_extra = 0
             if show_upd:
-                upd_h = 28
+                upd_h = round(28 * k)
                 upd_y = cur_top - upd_h - 2
                 upd_extra = upd_h + 4
                 ubg = _draw_panel_bg(
@@ -4343,30 +4976,33 @@ class AlphaPartyWindow(bui.Window):
                 self._update_banner_widgets.extend(ubdrs)
                 self._update_banner_borders = list(ubdrs)
 
+                u_cw = round(24 * k)
+                u_gw = round(60 * k)
+                u_uw = round(64 * k)
                 rver = _apw_update_state.get("remote_version") or "New"
                 utxt = bui.textwidget(
                     parent=self._root_widget,
                     position=(lx + 10, upd_y + upd_h * 0.5), size=(0, 0),
                     h_align='left', v_align='center',
                     text=f"🔔 Update v{rver} available!",
-                    scale=0.50, color=(1.0, 0.90, 0.42), maxwidth=cw - 178)
+                    scale=0.50 * k, color=(1.0, 0.90, 0.42), maxwidth=cw - (u_cw + u_gw + u_uw + 28))
                 u_cls = GlassButton(
-                    parent=self._root_widget, position=(lx + cw - 28, upd_y + 3), size=(24, upd_h - 6),
-                    label='✕', text_scale=0.55,
+                    parent=self._root_widget, position=(lx + cw - u_cw - 4, upd_y + 3), size=(u_cw, upd_h - 6),
+                    label='✕', text_scale=0.55 * k,
                     bg_color=(0.24, 0.10, 0.12), opacity=0.60,
                     text_color=(1.0, 0.55, 0.55),
                     border=True, border_color=(1.0, 0.42, 0.45), border_opacity=0.80, border_thickness=1.0,
                     on_activate_call=self._dismiss_update_banner)
                 u_gh = GlassButton(
-                    parent=self._root_widget, position=(lx + cw - 92, upd_y + 3), size=(60, upd_h - 6),
-                    label='GitHub', text_scale=0.45,
+                    parent=self._root_widget, position=(lx + cw - u_cw - u_gw - 8, upd_y + 3), size=(u_gw, upd_h - 6),
+                    label='GitHub', text_scale=0.45 * k,
                     bg_color=(0.12, 0.24, 0.40), opacity=0.62,
                     text_color=(0.82, 0.94, 1.0),
                     border=True, border_color=(0.45, 0.80, 1.0), border_opacity=0.78, border_thickness=1.0,
                     on_activate_call=self._open_github_repo)
                 u_up = GlassButton(
-                    parent=self._root_widget, position=(lx + cw - 160, upd_y + 3), size=(64, upd_h - 6),
-                    label='Update', text_scale=0.46,
+                    parent=self._root_widget, position=(lx + cw - u_cw - u_gw - u_uw - 12, upd_y + 3), size=(u_uw, upd_h - 6),
+                    label='Update', text_scale=0.46 * k,
                     bg_color=(0.12, 0.38, 0.22), opacity=0.68,
                     text_color=(0.86, 1.0, 0.88),
                     border=True, border_color=ol, border_opacity=0.88, border_thickness=1.0,
@@ -4397,7 +5033,9 @@ class AlphaPartyWindow(bui.Window):
 
     def _update(self) -> None:
         self._refresh_input_ping_hint()
-        if not getattr(self, '_opened_scrolled', False):
+        can_alert = bool(getattr(self, '_opened_scrolled', False))
+        self._sync_missing_chats(play_alert=can_alert)
+        if not can_alert:
             self._opened_scrolled = True
             self._scroll_to_bottom()
         new_roster = bs.get_game_roster()
@@ -4876,23 +5514,28 @@ class AlphaPartyWindow(bui.Window):
                 color=(0.6, 0.6, 0.6), scale=0.7)
             return
 
-        for idx, srv in enumerate(servers):
+        ordered_servers = sorted(enumerate(servers), key=lambda pr: (0 if pr[1].get('pinned') else 1, pr[0]))
+        for orig_idx, srv in ordered_servers:
             srv_name = srv.get('name', 'Server')
             srv_addr = srv.get('addr', '?')
             srv_port = srv.get('port', 43210)
+            is_pinned = bool(srv.get('pinned', False))
 
             s_row = bui.containerwidget(parent=self._columnwidget, size=(self._scroll_width - 8, 50), background=False)
             bui.imagewidget(
                 parent=s_row, size=(self._scroll_width - 8, 46), position=(0, 2),
-                texture=bui.gettexture('softRect'), opacity=0.22,
-                color=(0.10, 0.16, 0.24))
-            _draw_border(s_row, 0, 2, self._scroll_width - 8, 46, color=ol, opacity=0.25, thickness=1.0)
+                texture=bui.gettexture('softRect'), opacity=0.28 if is_pinned else 0.22,
+                color=(0.18, 0.14, 0.06) if is_pinned else (0.10, 0.16, 0.24))
+            _draw_border(s_row, 0, 2, self._scroll_width - 8, 46,
+                         color=(1.0, 0.85, 0.35) if is_pinned else ol,
+                         opacity=0.45 if is_pinned else 0.25, thickness=1.0)
 
             bui.textwidget(
                 parent=s_row, position=(12, 33), size=(0, 0),
                 h_align='left', v_align='center',
-                text=srv_name, color=(1, 1, 0.8), scale=0.72,
-                maxwidth=self._scroll_width - 160)
+                text=f"📌 {srv_name}" if is_pinned else srv_name,
+                color=(1, 0.96, 0.65) if is_pinned else (1, 1, 0.8),
+                scale=0.72, maxwidth=self._scroll_width - 204)
 
             bui.textwidget(
                 parent=s_row, position=(12, 15), size=(0, 0),
@@ -4900,25 +5543,32 @@ class AlphaPartyWindow(bui.Window):
                 text=f"{srv_addr}:{srv_port}", color=(0.6, 0.78, 0.94), scale=0.52)
 
             GlassButton(
-                parent=s_row, position=(self._scroll_width - 146, 11),
-                size=(60, 28), label='Join', text_scale=0.6,
+                parent=s_row, position=(self._scroll_width - 188, 11),
+                size=(56, 28), label='Join', text_scale=0.58,
                 bg_color=(0.14, 0.45, 0.25), opacity=0.48,
                 border=True, border_color=(0.35, 1.0, 0.55), border_opacity=0.75, border_thickness=1.2,
                 on_activate_call=babase.CallPartial(self._direct_connect, srv_addr, srv_port))
 
             GlassButton(
+                parent=s_row, position=(self._scroll_width - 126, 11),
+                size=(42, 28), label='📌', text_scale=0.58,
+                bg_color=(0.48, 0.38, 0.12) if is_pinned else (0.16, 0.22, 0.32), opacity=0.58,
+                border=True, border_color=(1.0, 0.85, 0.35) if is_pinned else ol, border_opacity=0.75, border_thickness=1.2,
+                on_activate_call=babase.CallPartial(self._toggle_saved_server_pin, orig_idx))
+
+            GlassButton(
                 parent=s_row, position=(self._scroll_width - 78, 11),
-                size=(60, 28), label='Delete', text_scale=0.6,
+                size=(60, 28), label='Delete', text_scale=0.58,
                 bg_color=(0.45, 0.14, 0.16), opacity=0.48,
                 border=True, border_color=(1.0, 0.40, 0.45), border_opacity=0.75, border_thickness=1.2,
-                on_activate_call=babase.CallPartial(self._delete_saved_server, idx))
+                on_activate_call=babase.CallPartial(self._delete_saved_server, orig_idx))
 
     def _open_saved_servers_window(self) -> None:
         """Modal Saved Servers manager (used by Clay outside ★ button)."""
         uiscale = bui.app.ui_v1.uiscale
         is_clay = (_apw_get_ui_style() == 'clay')
         ol = getattr(self, '_outline_color', (0.4, 1.0, 0.5))
-        c_width, c_height = 490, 390
+        c_width, c_height = 528, 400
         r, g, b = self._bg_color
         clay_bg = (max(0.18, r * 0.78), max(0.22, g * 0.78), max(0.20, b * 0.78))
         weak_self = weakref.ref(self)
@@ -4990,7 +5640,56 @@ class AlphaPartyWindow(bui.Window):
             highlight=False, border_opacity=0.5 if is_clay else 0.0)
         col = bui.columnwidget(parent=scroll, border=0, margin=4)
 
+        ping_epoch = [0]
+        pub_counts: Dict[Tuple[str, int], Tuple[int, int]] = {}
+        row_states: list = []
+
+        def _apply_row_status(rs: dict):
+            if not cnt or ping_epoch[0] != rs['ep']:
+                return
+            st_w = rs['st_w']
+            ms_val = rs['ms']
+            a_str = str(rs['addr'] or '').strip()
+            p_int = int(rs['port'])
+            res_ip = str(rs.get('res_ip') or '').strip()
+            try:
+                if not rs['done']:
+                    return
+                if ms_val is None:
+                    bui.textwidget(edit=st_w, text='● Closed', color=(1.0, 0.38, 0.40))
+                    return
+                cnt_pair = pub_counts.get((a_str, p_int))
+                if cnt_pair is None and res_ip:
+                    cnt_pair = pub_counts.get((res_ip, p_int))
+                cur_n = max_n = None
+                if cnt_pair is not None:
+                    cur_n, max_n = cnt_pair
+                else:
+                    try:
+                        if ip_add and int(p_port) == p_int and str(ip_add) in (a_str, res_ip):
+                            cur_n = len(bs.get_game_roster() or [])
+                    except Exception:
+                        pass
+                col_p = (
+                    (0.36, 1.0, 0.56) if ms_val <= 80.0 else
+                    (1.0, 0.88, 0.38) if ms_val <= 160.0 else
+                    (1.0, 0.55, 0.30)
+                )
+                if cur_n is not None and max_n is not None:
+                    st_txt = f"● {cur_n}/{max_n} • {ms_val:.0f}ms"
+                elif cur_n is not None:
+                    st_txt = f"● {cur_n}p • {ms_val:.0f}ms"
+                else:
+                    st_txt = f"● {ms_val:.0f}ms"
+                bui.textwidget(edit=st_w, text=st_txt, color=col_p)
+            except Exception:
+                pass
+
         def _populate():
+            ping_epoch[0] += 1
+            cur_epoch = ping_epoch[0]
+            pub_counts.clear()
+            row_states.clear()
             for ch in col.get_children():
                 ch.delete()
             inst = weak_self()
@@ -5005,27 +5704,80 @@ class AlphaPartyWindow(bui.Window):
                     text='No saved servers yet.\nTap Save This Server or + Add Server above!',
                     color=(0.75, 0.84, 0.92), scale=0.68)
                 return
-            for idx, srv in enumerate(svrs):
+
+            def _on_pub(cmap, ep=cur_epoch):
+                if not cnt or ping_epoch[0] != ep:
+                    return
+                if isinstance(cmap, dict):
+                    pub_counts.update(cmap)
+                for rs in list(row_states):
+                    if rs.get('done') and rs.get('ms') is not None:
+                        _apply_row_status(rs)
+
+            _apw_query_public_party_counts(_on_pub)
+
+            ordered = sorted(enumerate(svrs), key=lambda pr: (0 if pr[1].get('pinned') else 1, pr[0]))
+            for orig_idx, srv in ordered:
                 s_name = srv.get('name', 'Server')
                 s_addr = srv.get('addr', '?')
                 s_port = srv.get('port', 43210)
+                is_pinned = bool(srv.get('pinned', False))
                 row_c = bui.containerwidget(parent=col, size=(rw, 56), background=False)
                 if not is_clay:
-                    _draw_panel_bg(row_c, 0, 2, rw, 52, color=(0.10, 0.14, 0.22), opacity=0.60)
-                    _draw_border(row_c, 0, 2, rw, 52, color=ol, opacity=0.30, thickness=1.0)
+                    _draw_panel_bg(
+                        row_c, 0, 2, rw, 52,
+                        color=(0.16, 0.14, 0.06) if is_pinned else (0.10, 0.14, 0.22),
+                        opacity=0.68 if is_pinned else 0.60)
+                    _draw_border(
+                        row_c, 0, 2, rw, 52,
+                        color=(1.0, 0.85, 0.35) if is_pinned else ol,
+                        opacity=0.58 if is_pinned else 0.30, thickness=1.0)
                 else:
                     bui.imagewidget(
                         parent=row_c, position=(0, 2), size=(rw, 52),
-                        texture=bui.gettexture('softRect'), opacity=0.28, color=(0.08, 0.12, 0.16))
+                        texture=bui.gettexture('softRect'),
+                        opacity=0.38 if is_pinned else 0.28,
+                        color=(0.20, 0.16, 0.08) if is_pinned else (0.08, 0.12, 0.16))
 
                 bui.textwidget(
-                    parent=row_c, position=(12, 37), size=(0, 0),
+                    parent=row_c, position=(12, 39), size=(0, 0),
                     h_align='left', v_align='center',
-                    text=s_name, color=(1.0, 0.96, 0.70), scale=0.72, maxwidth=rw - 180)
+                    text=f"📌 {s_name}" if is_pinned else s_name,
+                    color=(1.0, 0.94, 0.58) if is_pinned else (1.0, 0.96, 0.70),
+                    scale=0.64, maxwidth=rw - 244)
                 bui.textwidget(
-                    parent=row_c, position=(12, 17), size=(0, 0),
+                    parent=row_c, position=(12, 18), size=(0, 0),
                     h_align='left', v_align='center',
-                    text=f"{s_addr}:{s_port}", color=(0.68, 0.84, 0.96), scale=0.52, maxwidth=rw - 180)
+                    text=f"{s_addr}:{s_port}", color=(0.68, 0.84, 0.96), scale=0.45, maxwidth=112)
+                status_txt = bui.textwidget(
+                    parent=row_c, position=(rw - 234, 18), size=(0, 0),
+                    h_align='right', v_align='center',
+                    text='... Checking', color=(0.62, 0.74, 0.88), scale=0.45, maxwidth=110)
+
+                rs_obj = {'st_w': status_txt, 'ep': cur_epoch, 'addr': s_addr, 'port': s_port,
+                          'ms': None, 'res_ip': '', 'done': False}
+                row_states.append(rs_obj)
+
+                def _probe_worker(a=s_addr, p=s_port, rs=rs_obj):
+                    res_ip = ''
+                    try:
+                        res_ip = socket.gethostbyname(str(a or '').strip())
+                    except Exception:
+                        res_ip = ''
+                    ms_val = _apw_probe_server_ping(a, p)
+
+                    def _apply():
+                        rs['ms'] = ms_val
+                        rs['res_ip'] = res_ip
+                        rs['done'] = True
+                        _apply_row_status(rs)
+
+                    try:
+                        _babase.pushcall(_apply, from_other_thread=True)
+                    except Exception:
+                        pass
+
+                start_new_thread(_probe_worker, ())
 
                 def _join(a=s_addr, p=s_port):
                     bui.containerwidget(edit=cnt, transition='out_scale')
@@ -5033,32 +5785,66 @@ class AlphaPartyWindow(bui.Window):
                     if i2 is not None:
                         i2._direct_connect(a, p)
 
-                def _del(di=idx):
+                def _pin(pi=orig_idx):
+                    i2 = weak_self()
+                    if i2 is not None:
+                        i2._toggle_saved_server_pin(pi)
+
+                def _edit(ei=orig_idx):
+                    i2 = weak_self()
+                    if i2 is not None:
+                        i2._open_add_server_window(edit_index=ei)
+
+                def _del(di=orig_idx):
                     i2 = weak_self()
                     if i2 is not None:
                         i2._delete_saved_server(di)
 
                 if is_clay:
                     bui.buttonwidget(
-                        parent=row_c, position=(rw - 162, 8), size=(74, 40),
-                        button_type='square', label='Join', text_scale=0.72,
+                        parent=row_c, position=(rw - 226, 8), size=(56, 40),
+                        button_type='square', label='Join', text_scale=0.64,
                         color=(0.20, 0.56, 0.30), textcolor=(0.92, 1.0, 0.92),
-                        extra_touch_border_scale=0.35, on_activate_call=_join)
+                        extra_touch_border_scale=0.28, on_activate_call=_join)
                     bui.buttonwidget(
-                        parent=row_c, position=(rw - 82, 8), size=(76, 40),
-                        button_type='square', label='Delete', text_scale=0.68,
+                        parent=row_c, position=(rw - 166, 8), size=(40, 40),
+                        button_type='square', label='📌', text_scale=0.62,
+                        color=(0.64, 0.48, 0.14) if is_pinned else (0.24, 0.28, 0.38),
+                        textcolor=(1.0, 0.96, 0.72) if is_pinned else (0.82, 0.88, 0.96),
+                        extra_touch_border_scale=0.28, on_activate_call=_pin)
+                    bui.buttonwidget(
+                        parent=row_c, position=(rw - 122, 8), size=(56, 40),
+                        button_type='square', label='Edit', text_scale=0.64,
+                        color=(0.24, 0.38, 0.58), textcolor=(0.90, 0.96, 1.0),
+                        extra_touch_border_scale=0.28, on_activate_call=_edit)
+                    bui.buttonwidget(
+                        parent=row_c, position=(rw - 62, 8), size=(58, 40),
+                        button_type='square', label='Del', text_scale=0.64,
                         color=(0.65, 0.22, 0.22), textcolor=(1.0, 0.92, 0.92),
-                        extra_touch_border_scale=0.35, on_activate_call=_del)
+                        extra_touch_border_scale=0.28, on_activate_call=_del)
                 else:
                     GlassButton(
-                        parent=row_c, position=(rw - 162, 8), size=(74, 40),
-                        label='Join', text_scale=0.64,
+                        parent=row_c, position=(rw - 226, 8), size=(56, 40),
+                        label='Join', text_scale=0.58,
                         bg_color=(0.14, 0.45, 0.25), opacity=0.52,
                         border=True, border_color=(0.35, 1.0, 0.55), border_opacity=0.75, border_thickness=1.2,
                         on_activate_call=_join)
                     GlassButton(
-                        parent=row_c, position=(rw - 82, 8), size=(76, 40),
-                        label='Delete', text_scale=0.64,
+                        parent=row_c, position=(rw - 166, 8), size=(40, 40),
+                        label='📌', text_scale=0.58,
+                        bg_color=(0.48, 0.38, 0.12) if is_pinned else (0.14, 0.18, 0.26), opacity=0.62 if is_pinned else 0.48,
+                        border=True, border_color=(1.0, 0.85, 0.35) if is_pinned else ol,
+                        border_opacity=0.85 if is_pinned else 0.55, border_thickness=1.2,
+                        on_activate_call=_pin)
+                    GlassButton(
+                        parent=row_c, position=(rw - 122, 8), size=(56, 40),
+                        label='Edit', text_scale=0.58,
+                        bg_color=(0.16, 0.28, 0.48), opacity=0.52,
+                        border=True, border_color=(0.45, 0.80, 1.0), border_opacity=0.75, border_thickness=1.2,
+                        on_activate_call=_edit)
+                    GlassButton(
+                        parent=row_c, position=(rw - 62, 8), size=(58, 40),
+                        label='Del', text_scale=0.58,
                         bg_color=(0.45, 0.14, 0.16), opacity=0.52,
                         border=True, border_color=(1.0, 0.40, 0.45), border_opacity=0.75, border_thickness=1.2,
                         on_activate_call=_del)
@@ -5067,6 +5853,7 @@ class AlphaPartyWindow(bui.Window):
         _populate()
 
         def _close():
+            ping_epoch[0] += 1
             self._saved_servers_refresh_fn = None
             bui.containerwidget(edit=cnt, transition='out_scale')
 
@@ -5075,13 +5862,24 @@ class AlphaPartyWindow(bui.Window):
 
         if is_clay:
             bui.buttonwidget(
-                parent=cnt, position=(c_width * 0.5 - 70, 12), size=(140, 42),
+                parent=cnt, position=(18, 12), size=(162, 42),
+                button_type='square', label='🔄 Refresh Ping', text_scale=0.62,
+                color=(0.20, 0.36, 0.50), textcolor=(0.90, 0.98, 1.0),
+                extra_touch_border_scale=0.40, on_activate_call=_populate)
+            bui.buttonwidget(
+                parent=cnt, position=(c_width - 158, 12), size=(140, 42),
                 button_type='square', label='Done', text_scale=0.78,
                 color=(0.24, 0.40, 0.55), textcolor=(1, 1, 1),
                 extra_touch_border_scale=0.45, on_activate_call=_close)
         else:
             GlassButton(
-                parent=cnt, position=(c_width * 0.5 - 70, 12), size=(140, 42),
+                parent=cnt, position=(18, 12), size=(162, 42),
+                label='🔄 Refresh Ping', text_scale=0.58,
+                bg_color=(0.12, 0.24, 0.38), opacity=0.55,
+                border=True, border_color=(0.45, 0.80, 1.0), border_opacity=0.80, border_thickness=1.2,
+                on_activate_call=_populate)
+            GlassButton(
+                parent=cnt, position=(c_width - 158, 12), size=(140, 42),
                 label='Done', text_scale=0.68,
                 bg_color=(0.16, 0.24, 0.34), opacity=0.55,
                 border=True, border_color=ol, border_opacity=0.85, border_thickness=1.2,
@@ -5090,6 +5888,25 @@ class AlphaPartyWindow(bui.Window):
     def _direct_connect(self, addr, port):
         self.close()
         newconnect_to_party(addr, int(port))
+
+    def _toggle_saved_server_pin(self, idx: int) -> None:
+        svrs = self._get_saved_servers()
+        if 0 <= idx < len(svrs):
+            new_pin = not bool(svrs[idx].get('pinned', False))
+            svrs[idx]['pinned'] = new_pin
+            self._write_saved_servers(svrs)
+            try:
+                bui.getsound('click01').play()
+            except Exception:
+                pass
+            if getattr(self, '_ui_style', 'glass') != 'clay' and self.active_tab == "servers":
+                self._render_servers_tab()
+            rfn = getattr(self, '_saved_servers_refresh_fn', None)
+            if callable(rfn):
+                try:
+                    rfn()
+                except Exception:
+                    pass
 
     def _delete_saved_server(self, idx):
         svrs = self._get_saved_servers()
@@ -5139,7 +5956,7 @@ class AlphaPartyWindow(bui.Window):
                 return True
         return False
 
-    def _add_msg(self, msg: str, ignore_mute: bool = False) -> None:
+    def _add_msg(self, msg: str, ignore_mute: bool = False, play_alert: bool = False) -> None:
         if self.active_tab != "chat":
             return
         if not ignore_mute and self._is_msg_muted(msg):
@@ -5154,6 +5971,8 @@ class AlphaPartyWindow(bui.Window):
 
             my_name = babase.app.plus.get_v1_account_display_string() if babase.app.plus else ''
             is_mention = (my_name and f"@{my_name}".lower() in msg.lower())
+            is_hl, _ = _apw_match_highlight(msg)
+            hl_cfg = _apw_get_highlight_cfg()
             if is_mention:
                 base_col = (1.0, 0.82, 0.35)
             elif _apw_is_colorful_chat():
@@ -5162,28 +5981,41 @@ class AlphaPartyWindow(bui.Window):
                 base_col = (0.90, 0.95, 1.00)
 
             is_clay = (getattr(self, '_ui_style', 'glass') == 'clay')
-            row_h = 20 if is_clay else 24
+            k = getattr(self, '_ui_k', _apw_get_ui_element_scale())
+            is_compact_gap = (_apw_get_chat_gap_mode() == 'compact')
+            base_row_h = (16 if is_clay else 19) if is_compact_gap else (20 if is_clay else 24)
+            row_h = max(14, round(base_row_h * k))
             row_w = max(120, self._scroll_width - 28)
             row = bui.containerwidget(parent=self._columnwidget, size=(row_w, row_h), background=False)
             hit = bui.buttonwidget(
                 parent=row, position=(0, 0), size=(row_w, row_h),
                 texture=bui.gettexture('empty'), label='', color=(1, 1, 1),
                 autoselect=True, extra_touch_border_scale=0.1)
+            base_x = 1
+            t_scale = (0.55 if is_clay else 0.62) * k
+            max_w = row_w - 6
             txt = bui.textwidget(
                 parent=row,
                 text=babase.Lstr(value=msg),
-                position=(1, 10 if is_clay else 12),
+                position=(base_x, row_h * 0.5),
                 h_align='left', v_align='center',
                 size=(0, 0),
-                scale=0.55 if is_clay else 0.62,
+                scale=t_scale,
                 color=base_col,
-                maxwidth=row_w - 6,
+                maxwidth=max_w,
                 shadow=0.3, flatness=1.0,
                 draw_controller=hit)
 
             bui.buttonwidget(edit=hit, on_activate_call=babase.CallPartial(self._on_chat_press, msg, row))
-            item_obj = {"row": row, "widget": txt, "msg": msg, "base_color": base_col, "translated": None}
+            item_obj = {
+                "row": row, "hit": hit, "widget": txt, "msg": msg, "base_color": base_col,
+                "translated": None, "highlighted": is_hl, "hl_widgets": [],
+                "row_h": row_h, "base_x": base_x, "t_scale": t_scale, "max_w": max_w,
+            }
+            self._refresh_item_hl_spans(item_obj, msg)
             self._chat_items.append(item_obj)
+            if play_alert and is_hl and hl_cfg.get("sound", True) and not _apw_is_self_chat_msg(msg):
+                _apw_play_highlight_sound()
             if _apw_get_translate_cfg()["enabled"]:
                 self._translate_item_async(item_obj)
             self._chat_texts_haxx.append(row)
@@ -5250,27 +6082,43 @@ class AlphaPartyWindow(bui.Window):
 
     def _send_chat_message(self) -> None:
         global draft_chat_text
-        text = bui.textwidget(query=self._text_field).strip()
+        try:
+            raw_val = bui.textwidget(query=self._text_field)
+        except Exception:
+            raw_val = ""
+        text = str(raw_val or "").replace("\r", " ").replace("\n", " ").strip()
         if not text:
             return
 
+        def _clear_input():
+            global draft_chat_text
+            try:
+                bui.textwidget(edit=self._text_field, text="")
+            except Exception:
+                pass
+            draft_chat_text = ''
+            self._refresh_input_ping_hint()
+
         if text == ".ip":
             bs.chatmessage(f"IP {ip_add} PORT {p_port}")
-            bui.textwidget(edit=self._text_field, text="")
+            _clear_input()
+            babase.apptimer(0.25, babase.WeakCallStrict(self._sync_missing_chats))
             return
         elif text == ".info":
             info = bs.get_connection_to_host_info_2()
             s_build = info.get('build_number', 0) if isinstance(info, dict) else (getattr(info, 'build_number', 0) if info else 0)
             bs.chatmessage(f"Script version: {version_str} - build: {s_build}")
-            bui.textwidget(edit=self._text_field, text="")
+            _clear_input()
+            babase.apptimer(0.25, babase.WeakCallStrict(self._sync_missing_chats))
             return
         elif text == ".ping":
             bs.chatmessage(f"My ping: {current_ping} ms")
-            bui.textwidget(edit=self._text_field, text="")
+            _clear_input()
+            babase.apptimer(0.25, babase.WeakCallStrict(self._sync_missing_chats))
             return
         elif text == ".save":
             self._save_current_server_direct()
-            bui.textwidget(edit=self._text_field, text="")
+            _clear_input()
             return
 
         replacements = {
@@ -5281,19 +6129,27 @@ class AlphaPartyWindow(bui.Window):
             '\\e': '\ue045', '\\l': '\ue047', '\\a': '\ue020',
             '\\b': '\ue00c'
         }
-        for k, v in replacements.items():
-            text = text.replace(k, v)
+        for rk, rv in replacements.items():
+            text = text.replace(rk, rv)
 
         words = text.split(" ")
-        if len(words) > 12:
-            mid = len(words) // 2
-            bs.chatmessage(" ".join(words[:mid]))
-            bs.chatmessage(" ".join(words[mid:]))
-        else:
-            bs.chatmessage(text)
+        try:
+            if len(words) > 12:
+                mid = len(words) // 2
+                part1 = " ".join(words[:mid]).strip()
+                part2 = " ".join(words[mid:]).strip()
+                if part1:
+                    bs.chatmessage(part1)
+                if part2:
+                    babase.apptimer(0.15, babase.CallPartial(bs.chatmessage, part2))
+            else:
+                bs.chatmessage(text)
+        except Exception:
+            babase.print_exception("[APW] Failed to send chat message")
 
-        bui.textwidget(edit=self._text_field, text="")
-        draft_chat_text = ''
+        _clear_input()
+        babase.apptimer(0.25, babase.WeakCallStrict(self._sync_missing_chats))
+        babase.apptimer(0.65, babase.WeakCallStrict(self._sync_missing_chats))
 
     def _on_party_member_commands_press(self, client_id: int, is_host: bool, widget: bui.Widget) -> None:
         self._popup_party_member_client_id = client_id
@@ -5553,10 +6409,17 @@ class AlphaPartyWindow(bui.Window):
         babase.app.config['APW_Saved_Servers'] = servers
         babase.app.config.commit()
 
-    def _open_add_server_window(self) -> None:
+    def _open_add_server_window(self, edit_index: Optional[int] = None) -> None:
         uiscale = bui.app.ui_v1.uiscale
         ol = getattr(self, '_outline_color', (0.4, 1.0, 0.5))
-        c_width, c_height = 400, 246
+        svrs_cur = self._get_saved_servers()
+        is_edit = (edit_index is not None and 0 <= edit_index < len(svrs_cur))
+        cur_srv = svrs_cur[edit_index] if is_edit else {}
+        init_name = str(cur_srv.get('name', '') or '') if is_edit else ''
+        init_addr = str(cur_srv.get('addr', '') or '') if is_edit else ''
+        init_port = str(cur_srv.get('port', 43210) or 43210) if is_edit else '43210'
+
+        c_width, c_height = 400, 264
         is_clay = (_apw_get_ui_style() == 'clay')
         cnt = bui.containerwidget(
             scale=(1.7 if uiscale is babase.UIScale.SMALL else 1.25 if uiscale is babase.UIScale.MEDIUM else 1.0),
@@ -5568,23 +6431,28 @@ class AlphaPartyWindow(bui.Window):
         _draw_border(cnt, 0, 0, c_width, c_height, color=ol, opacity=0.85, thickness=1.5)
 
         bui.textwidget(parent=cnt, position=(c_width * 0.5, c_height - 20), size=(0, 0),
-                       h_align='center', v_align='center', text='Add Saved Server', color=(1, 0.85, 0.2), scale=0.82)
+                       h_align='center', v_align='center',
+                       text='Edit Saved Server' if is_edit else 'Add Saved Server',
+                       color=(1, 0.85, 0.2), scale=0.82)
 
-        bui.textwidget(parent=cnt, position=(12, c_height - 52), size=(0, 0), text='Server Name:', color=(0.7, 0.85, 1.0), scale=0.58)
-        n_field = _draw_glass_textbox(cnt, 12, c_height - 88, c_width - 24, 30, ol=ol, max_chars=40, opacity=0.70, border_opacity=0.55, border_thickness=1.0)
+        bui.textwidget(parent=cnt, position=(12, 220), size=(0, 0), h_align='left', v_align='center',
+                       text='Server Name:', color=(0.7, 0.85, 1.0), scale=0.58)
+        n_field = _draw_glass_textbox(cnt, 12, 174, c_width - 24, 30, ol=ol, text=init_name, max_chars=40, opacity=0.70, border_opacity=0.55, border_thickness=1.0)
 
-        bui.textwidget(parent=cnt, position=(12, c_height - 108), size=(0, 0), text='IP Address:', color=(0.7, 0.85, 1.0), scale=0.58)
-        ip_f = _draw_glass_textbox(cnt, 12, c_height - 144, c_width - 24, 30, ol=ol, max_chars=64, opacity=0.70, border_opacity=0.55, border_thickness=1.0)
+        bui.textwidget(parent=cnt, position=(12, 154), size=(0, 0), h_align='left', v_align='center',
+                       text='IP Address:', color=(0.7, 0.85, 1.0), scale=0.58)
+        ip_f = _draw_glass_textbox(cnt, 12, 108, c_width - 24, 30, ol=ol, text=init_addr, max_chars=64, opacity=0.70, border_opacity=0.55, border_thickness=1.0)
 
-        bui.textwidget(parent=cnt, position=(12, c_height - 174), size=(0, 0), text='Port:', color=(0.7, 0.85, 1.0), scale=0.58)
-        p_f = _draw_glass_textbox(cnt, 68, c_height - 188, 120, 30, ol=ol, text='43210', max_chars=6, opacity=0.70, border_opacity=0.55, border_thickness=1.0)
+        bui.textwidget(parent=cnt, position=(12, 76), size=(0, 0), h_align='left', v_align='center',
+                       text='Port:', color=(0.7, 0.85, 1.0), scale=0.58)
+        p_f = _draw_glass_textbox(cnt, 70, 61, 124, 30, ol=ol, text=init_port, max_chars=6, opacity=0.70, border_opacity=0.55, border_thickness=1.0)
 
         weak_self = weakref.ref(self)
 
         def _save():
-            s_name = bui.textwidget(query=n_field).strip()
-            s_ip = bui.textwidget(query=ip_f).strip()
-            s_p = bui.textwidget(query=p_f).strip()
+            s_name = (bui.textwidget(query=n_field) or '').strip()
+            s_ip = (bui.textwidget(query=ip_f) or '').strip()
+            s_p = (bui.textwidget(query=p_f) or '').strip()
             if not s_ip:
                 bui.screenmessage('IP cannot be empty!', color=(1, 0.3, 0.3))
                 return
@@ -5595,7 +6463,13 @@ class AlphaPartyWindow(bui.Window):
             inst = weak_self()
             if inst is not None:
                 svrs = inst._get_saved_servers()
-                svrs.append({'name': s_name or f"{s_ip}:{port}", 'addr': s_ip, 'port': port})
+                entry_obj = {'name': s_name or f"{s_ip}:{port}", 'addr': s_ip, 'port': port}
+                if is_edit and 0 <= edit_index < len(svrs):
+                    entry_obj['pinned'] = bool(svrs[edit_index].get('pinned', False))
+                    svrs[edit_index] = entry_obj
+                    bui.screenmessage('Updated saved server!', color=(0.4, 1.0, 0.5))
+                else:
+                    svrs.append(entry_obj)
                 inst._write_saved_servers(svrs)
                 if getattr(inst, '_ui_style', 'glass') != 'clay' and inst.active_tab == "servers":
                     inst._render_servers_tab()
@@ -5802,7 +6676,7 @@ class AlphaPartyWindow(bui.Window):
         _populate()
 
         add_field = _draw_glass_textbox(
-            cnt, 12, 54, c_width - 108, 32, ol=ol,
+            cnt, 12, 54, c_width - 114, 32, ol=ol,
             text=prefill, max_chars=120, opacity=0.78, border_opacity=0.65, border_thickness=1.1,
             description='New quick reply text...')
 
@@ -6251,7 +7125,7 @@ class AlphaPartyWindow(bui.Window):
             border=True, border_color=ol, border_opacity=0.85, border_thickness=1.2,
             on_activate_call=_close)
 
-    def _open_command_maker_window(self) -> None:
+    def _open_command_maker_window(self, on_back=None) -> None:
         """Cyber-Glass Custom Command Maker: build, edit, reorder & configure commands."""
         c_width, c_height = 560, 476
         ol = getattr(self, '_outline_color', (0.4, 1.0, 0.5))
@@ -6314,7 +7188,7 @@ class AlphaPartyWindow(bui.Window):
             h_align='left', v_align='center',
             text='Label:', scale=0.52, color=(0.78, 0.85, 0.95))
         label_field = _draw_glass_textbox(
-            cnt, 74, 174, 120, 28, ol=ol,
+            cnt, 82, 174, 112, 28, ol=ol,
             max_chars=28, opacity=0.78, border_opacity=0.55, border_thickness=1.1,
             description='Command label')
 
@@ -6323,7 +7197,7 @@ class AlphaPartyWindow(bui.Window):
             h_align='left', v_align='center',
             text='Cmd:', scale=0.52, color=(0.78, 0.85, 0.95))
         cmd_field = _draw_glass_textbox(
-            cnt, 248, 174, 286, 28, ol=ol,
+            cnt, 252, 174, 282, 28, ol=ol,
             max_chars=140, opacity=0.78, border_opacity=0.55, border_thickness=1.1,
             description='Command template, e.g. /ban {cid} {dur}')
 
@@ -6567,14 +7441,31 @@ class AlphaPartyWindow(bui.Window):
         def _close():
             bui.containerwidget(edit=cnt, transition='out_scale')
 
+        def _go_back():
+            _close()
+            if callable(on_back):
+                try:
+                    on_back()
+                except Exception:
+                    pass
+
         ghost_cancel = bui.buttonwidget(parent=cnt, position=(-9000, -9000), size=(1, 1), label='', on_activate_call=_close)
         bui.containerwidget(edit=cnt, cancel_button=ghost_cancel)
 
+        if callable(on_back):
+            GlassButton(
+                parent=cnt, position=(18, 18), size=(94, 32),
+                label='← Back', text_scale=0.56,
+                bg_color=(0.18, 0.22, 0.30), opacity=0.55,
+                border=True, border_color=ol, border_opacity=0.75, border_thickness=1.1,
+                on_activate_call=_go_back)
+
         bui.textwidget(
-            parent=cnt, position=(22, 32), size=(0, 0),
+            parent=cnt, position=(122 if callable(on_back) else 22, 32), size=(0, 0),
             h_align='left', v_align='center',
             text='Placeholders also accept $cid / $acc / $name / $nick / $aid / $dur',
-            scale=0.44, color=(0.55, 0.65, 0.78), maxwidth=c_width - 180)
+            scale=0.44, color=(0.55, 0.65, 0.78),
+            maxwidth=c_width - (280 if callable(on_back) else 180))
 
         GlassButton(
             parent=cnt, position=(c_width - 146, 18), size=(122, 32),
@@ -6702,7 +7593,6 @@ class AlphaPartyWindow(bui.Window):
                     bui.textwidget(edit=self._text_field, text=f"{curr_tf}{sep}{target_name} ")
                     self._refresh_input_ping_hint()
                     bui.containerwidget(edit=self._root_widget, selected_child=self._text_field)
-                    bui.screenmessage(f"Mentioning: {target_name}", color=(0.4, 0.85, 1.0))
             elif choice == "actions":
                 self._on_party_member_press(cid, is_host, popup_window.root_widget)
         elif self._popup_type == "partyMemberPress":
@@ -6771,6 +7661,14 @@ class AlphaPartyWindow(bui.Window):
                 cfg.apply_and_commit()
             elif choice == "color":
                 self._open_colors_window()
+            elif choice == "customize" or choice == "customize_hub":
+                self._open_customization_window()
+            elif choice == "tools_hub":
+                self._open_tools_hub_window()
+            elif choice == "info_hub":
+                self._open_info_hub_window()
+            elif choice == "highlights":
+                self._open_highlight_settings_window()
             elif choice == "tag_style":
                 self._open_tag_style_window()
             elif choice == "server_history":
@@ -6844,9 +7742,9 @@ class AlphaPartyWindow(bui.Window):
         except Exception:
             pass
 
-    def _open_autogreet_window(self) -> None:
+    def _open_autogreet_window(self, on_back=None) -> None:
         """Simple, clear Cyber-Glass Auto Greet Setup modal."""
-        c_width, c_height = 430, 290
+        c_width, c_height = 430, 304
         ol = getattr(self, '_outline_color', (0.4, 1.0, 0.5))
         uiscale = bui.app.ui_v1.uiscale
         weak_self = weakref.ref(self)
@@ -6895,7 +7793,7 @@ class AlphaPartyWindow(bui.Window):
             text='Greet Message ({name} = player, {acc} = V2 tag):',
             scale=0.47, color=(0.72, 0.84, 0.96), maxwidth=c_width - 32)
         join_msg_field = _draw_glass_textbox(
-            cnt, 14, c_height - 222, c_width - 28, 32, ol=ol,
+            cnt, 14, c_height - 232, c_width - 28, 32, ol=ol,
             text=st["join_msg"], max_chars=120,
             opacity=0.78, border_opacity=0.60, border_thickness=1.1,
             description='Custom greeting message')
@@ -6974,11 +7872,22 @@ class AlphaPartyWindow(bui.Window):
         ghost_cancel = bui.buttonwidget(parent=cnt, position=(-9000, -9000), size=(1, 1), label='', on_activate_call=_close)
         bui.containerwidget(edit=cnt, cancel_button=ghost_cancel)
 
+        def _go_back():
+            _close()
+            if callable(on_back):
+                try:
+                    on_back()
+                except Exception:
+                    pass
+
         GlassButton(
-            parent=cnt, size=(96, 34), position=(14, 12), label='Cancel',
-            bg_color=(0.35, 0.16, 0.18), opacity=0.45,
-            border=True, border_color=(1.0, 0.45, 0.48), border_opacity=0.75, border_thickness=1.2,
-            on_activate_call=_close)
+            parent=cnt, size=(96, 34), position=(14, 12),
+            label='← Back' if callable(on_back) else 'Cancel',
+            bg_color=(0.20, 0.22, 0.30) if callable(on_back) else (0.35, 0.16, 0.18),
+            opacity=0.52 if callable(on_back) else 0.45,
+            border=True, border_color=ol if callable(on_back) else (1.0, 0.45, 0.48),
+            border_opacity=0.75, border_thickness=1.2,
+            on_activate_call=_go_back if callable(on_back) else _close)
         GlassButton(
             parent=cnt, size=(176, 34), position=(c_width * 0.5 - 88, 12), label='📋 Greet List (V2/AID)', text_scale=0.52,
             bg_color=(0.12, 0.24, 0.38), opacity=0.52,
@@ -7423,7 +8332,7 @@ class AlphaPartyWindow(bui.Window):
                 h_align='center', v_align='center',
                 text=prev_sample, scale=0.60, color=tuple(rgb), maxwidth=108)
         rgb_txt = bui.textwidget(
-            parent=cnt, position=(144, c_height - 52), size=(0, 0),
+            parent=cnt, position=(144, c_height - 46), size=(0, 0),
             h_align='left', v_align='center',
             text='', scale=0.48, color=(0.80, 0.90, 1.0))
 
@@ -7434,7 +8343,7 @@ class AlphaPartyWindow(bui.Window):
                 int(round(col_vals[2] * 255)))
 
         hex_field = _draw_glass_textbox(
-            cnt, 144, c_height - 84, 154, 28, ol=ol,
+            cnt, 144, c_height - 88, 154, 28, ol=ol,
             text=_rgb_to_hex(rgb), max_chars=9,
             opacity=0.78, border_opacity=0.60, border_thickness=1.1,
             description='#RRGGBB')
@@ -7476,7 +8385,7 @@ class AlphaPartyWindow(bui.Window):
             bui.screenmessage("Enter valid 6-digit hex like #2E8B57", color=(1.0, 0.55, 0.35))
 
         GlassButton(
-            parent=cnt, position=(304, c_height - 84), size=(122, 28),
+            parent=cnt, position=(308, c_height - 88), size=(118, 28),
             label='Apply Hex', text_scale=0.50,
             bg_color=(0.14, 0.34, 0.24), opacity=0.55,
             border=True, border_color=ol, border_opacity=0.80, border_thickness=1.1,
@@ -7566,7 +8475,7 @@ class AlphaPartyWindow(bui.Window):
             border=True, border_color=ol, border_opacity=0.88, border_thickness=1.2,
             on_activate_call=_done)
 
-    def _open_colors_window(self) -> None:
+    def _open_colors_window(self, on_back=None) -> None:
         """Compact Cyber-Glass Color Manager with Live Preview for Window, Roster & Nickname Colors."""
         c_width, c_height = 490, 384
         ol = getattr(self, '_outline_color', (0.4, 1.0, 0.5))
@@ -7815,9 +8724,12 @@ class AlphaPartyWindow(bui.Window):
 
         if not is_clay:
             sync_ol_on = bool(babase.app.config.get('APW_Sync_Outline', True))
+            sync_x = 138 if callable(on_back) else 20
+            sync_w = 216 if callable(on_back) else 240
             sync_ol_btn = GlassButton(
-                parent=cnt, position=(20, 14), size=(162, 32),
-                label=f"Sync Outlines: {'ON' if sync_ol_on else 'OFF'}", text_scale=0.45,
+                parent=cnt, position=(sync_x, 14), size=(sync_w, 32),
+                label=f"Sync Outlines: {'ON' if sync_ol_on else 'OFF'}",
+                text_scale=0.46,
                 bg_color=(0.12, 0.34, 0.24) if sync_ol_on else (0.14, 0.16, 0.22),
                 opacity=0.55 if sync_ol_on else 0.45,
                 border=True, border_color=ol, border_opacity=0.80, border_thickness=1.1)
@@ -7846,37 +8758,67 @@ class AlphaPartyWindow(bui.Window):
 
             sync_ol_btn.set_on_activate(_toggle_sync_outline)
 
-            GlassButton(
-                parent=cnt, position=(190, 14), size=(164, 32),
-                label='🏷️ Tag Stickers', text_scale=0.48,
-                bg_color=(0.14, 0.34, 0.24), opacity=0.55,
-                border=True, border_color=ol, border_opacity=0.85, border_thickness=1.1,
-                on_activate_call=lambda: (bui.containerwidget(edit=cnt, transition='out_scale'), self._open_tag_style_window()))
+            def _go_back_colors():
+                _close()
+                if callable(on_back):
+                    try:
+                        on_back()
+                    except Exception:
+                        pass
 
-            GlassButton(
-                parent=cnt, position=(366, 14), size=(104, 32),
-                label='Done', text_scale=0.58,
-                bg_color=(0.16, 0.24, 0.34), opacity=0.55,
-                border=True, border_color=ol, border_opacity=0.85, border_thickness=1.2,
-                on_activate_call=_close)
+            if callable(on_back):
+                GlassButton(
+                    parent=cnt, position=(20, 14), size=(108, 32),
+                    label='← Back', text_scale=0.54,
+                    bg_color=(0.18, 0.22, 0.30), opacity=0.55,
+                    border=True, border_color=ol, border_opacity=0.75, border_thickness=1.1,
+                    on_activate_call=_go_back_colors)
+                GlassButton(
+                    parent=cnt, position=(364, 14), size=(106, 32),
+                    label='Done', text_scale=0.58,
+                    bg_color=(0.16, 0.24, 0.34), opacity=0.55,
+                    border=True, border_color=ol, border_opacity=0.85, border_thickness=1.2,
+                    on_activate_call=_close)
+            else:
+                GlassButton(
+                    parent=cnt, position=(270, 14), size=(200, 32),
+                    label='Done', text_scale=0.58,
+                    bg_color=(0.16, 0.24, 0.34), opacity=0.55,
+                    border=True, border_color=ol, border_opacity=0.85, border_thickness=1.2,
+                    on_activate_call=_close)
         else:
-            GlassButton(
-                parent=cnt, position=(20, 14), size=(260, 32),
-                label='🏷️ Tag Stickers', text_scale=0.52,
-                bg_color=(0.14, 0.34, 0.24), opacity=0.55,
-                border=True, border_color=ol, border_opacity=0.85, border_thickness=1.1,
-                on_activate_call=lambda: (bui.containerwidget(edit=cnt, transition='out_scale'), self._open_tag_style_window()))
+            def _go_back_colors():
+                _close()
+                if callable(on_back):
+                    try:
+                        on_back()
+                    except Exception:
+                        pass
 
-            GlassButton(
-                parent=cnt, position=(292, 14), size=(178, 32),
-                label='Done', text_scale=0.58,
-                bg_color=(0.16, 0.24, 0.34), opacity=0.55,
-                border=True, border_color=ol, border_opacity=0.85, border_thickness=1.2,
-                on_activate_call=_close)
+            if callable(on_back):
+                GlassButton(
+                    parent=cnt, position=(20, 14), size=(140, 32),
+                    label='← Back', text_scale=0.56,
+                    bg_color=(0.18, 0.22, 0.30), opacity=0.55,
+                    border=True, border_color=ol, border_opacity=0.75, border_thickness=1.1,
+                    on_activate_call=_go_back_colors)
+                GlassButton(
+                    parent=cnt, position=(310, 14), size=(160, 32),
+                    label='Done', text_scale=0.58,
+                    bg_color=(0.16, 0.24, 0.34), opacity=0.55,
+                    border=True, border_color=ol, border_opacity=0.85, border_thickness=1.2,
+                    on_activate_call=_close)
+            else:
+                GlassButton(
+                    parent=cnt, position=(292, 14), size=(178, 32),
+                    label='Done', text_scale=0.58,
+                    bg_color=(0.16, 0.24, 0.34), opacity=0.55,
+                    border=True, border_color=ol, border_opacity=0.85, border_thickness=1.2,
+                    on_activate_call=_close)
 
-    def _open_tag_style_window(self) -> None:
+    def _open_tag_style_window(self, on_back=None) -> None:
         """Select player tag sticker styles (static & animated) with real-time live preview."""
-        c_width, c_height = 490, 405
+        c_width, c_height = 490, 442
         ol = getattr(self, '_outline_color', (0.4, 1.0, 0.5))
         uiscale = bui.app.ui_v1.uiscale
         weak_self = weakref.ref(self)
@@ -7950,8 +8892,8 @@ class AlphaPartyWindow(bui.Window):
                     opacity=0.72 if is_ms else 0.42)
                 mgb.set_border_color(color=(0.55, 0.85, 1.0) if is_ms else ol, opacity=0.92 if is_ms else 0.35)
 
-        scroll_y = 60
-        scroll_h = prev_y - 68
+        scroll_y = 100
+        scroll_h = prev_y - 108
         _draw_panel_bg(cnt, 18, scroll_y, c_width - 36, scroll_h, color=(0.03, 0.05, 0.08), opacity=0.72)
         _draw_border(cnt, 18, scroll_y, c_width - 36, scroll_h, color=ol, opacity=0.45, thickness=1.0)
         scroll = bui.scrollwidget(
@@ -8000,17 +8942,17 @@ class AlphaPartyWindow(bui.Window):
                 inst._refresh_header_players(force=True)
 
         bui.textwidget(
-            parent=cnt, position=(20, 33), size=(0, 0),
+            parent=cnt, position=(20, 76), size=(0, 0),
             h_align='left', v_align='center',
             text='Anim:', scale=0.52, color=(0.76, 0.86, 0.98))
         mode_btns['sync'] = GlassButton(
-            parent=cnt, position=(78, 16), size=(116, 34),
+            parent=cnt, position=(80, 60), size=(188, 32),
             label='Sync All', text_scale=0.52,
             bg_color=(0.10, 0.14, 0.22), opacity=0.45,
             border=True, border_color=ol, border_opacity=0.45, border_thickness=1.1,
             on_activate_call=lambda: _pick_anim_mode('sync'))
         mode_btns['wave'] = GlassButton(
-            parent=cnt, position=(202, 16), size=(116, 34),
+            parent=cnt, position=(280, 60), size=(190, 32),
             label='Wave', text_scale=0.52,
             bg_color=(0.10, 0.14, 0.22), opacity=0.45,
             border=True, border_color=ol, border_opacity=0.45, border_thickness=1.1,
@@ -8041,11 +8983,27 @@ class AlphaPartyWindow(bui.Window):
             modal_timer[0] = None
             bui.containerwidget(edit=cnt, transition='out_scale')
 
+        def _go_back_tag():
+            _close()
+            if callable(on_back):
+                try:
+                    on_back()
+                except Exception:
+                    pass
+
         ghost_cancel = bui.buttonwidget(parent=cnt, position=(-9000, -9000), size=(1, 1), label='', on_activate_call=_close)
         bui.containerwidget(edit=cnt, cancel_button=ghost_cancel, on_outside_click_call=_close)
 
+        if callable(on_back):
+            GlassButton(
+                parent=cnt, position=(20, 14), size=(114, 34),
+                label='← Back', text_scale=0.56,
+                bg_color=(0.18, 0.22, 0.30), opacity=0.55,
+                border=True, border_color=ol, border_opacity=0.75, border_thickness=1.1,
+                on_activate_call=_go_back_tag)
+
         GlassButton(
-            parent=cnt, position=(c_width - 144, 16), size=(124, 34),
+            parent=cnt, position=(c_width - 144, 14), size=(124, 34),
             label='Done', text_scale=0.64,
             bg_color=(0.16, 0.34, 0.24), opacity=0.58,
             border=True, border_color=ol, border_opacity=0.85, border_thickness=1.2,
@@ -8207,7 +9165,7 @@ class AlphaPartyWindow(bui.Window):
             border=True, border_color=ol, border_opacity=0.85, border_thickness=1.2,
             on_activate_call=_close)
 
-    def _open_translate_settings_window(self) -> None:
+    def _open_translate_settings_window(self, on_back=None) -> None:
         """Universal Cyber-Glass Translate Settings: All World Languages, Romanized Mode & Custom Code."""
         c_width, c_height = 520, 445
         ol = getattr(self, '_outline_color', (0.4, 1.0, 0.5))
@@ -8252,16 +9210,16 @@ class AlphaPartyWindow(bui.Window):
             border=True, border_color=ol, border_opacity=0.60, border_thickness=1.1)
 
         bui.textwidget(
-            parent=cnt, position=(14, c_height - 126), size=(0, 0),
+            parent=cnt, position=(14, c_height - 127), size=(0, 0),
             h_align='left', v_align='center',
-            text='Search or Custom ISO Code:', scale=0.46, color=(0.72, 0.84, 0.96))
+            text='Search / ISO:', scale=0.48, color=(0.72, 0.84, 0.96), maxwidth=122)
         query_field = _draw_glass_textbox(
-            cnt, 196, c_height - 142, 166, 30, ol=ol,
+            cnt, 144, c_height - 142, 214, 30, ol=ol,
             text='', max_chars=24, opacity=0.78, border_opacity=0.60, border_thickness=1.1,
             description='Filter languages or enter ISO code')
 
         filter_btn = GlassButton(
-            parent=cnt, position=(368, c_height - 142), size=(64, 30),
+            parent=cnt, position=(366, c_height - 142), size=(64, 30),
             label='Filter', text_scale=0.50,
             bg_color=(0.12, 0.24, 0.38), opacity=0.52,
             border=True, border_color=(0.45, 0.80, 1.0), border_opacity=0.70, border_thickness=1.0)
@@ -8396,8 +9354,24 @@ class AlphaPartyWindow(bui.Window):
         def _close():
             bui.containerwidget(edit=cnt, transition='out_scale')
 
+        def _go_back_tr():
+            _close()
+            if callable(on_back):
+                try:
+                    on_back()
+                except Exception:
+                    pass
+
         ghost_cancel = bui.buttonwidget(parent=cnt, position=(-9000, -9000), size=(1, 1), label='', on_activate_call=_close)
         bui.containerwidget(edit=cnt, cancel_button=ghost_cancel)
+
+        if callable(on_back):
+            GlassButton(
+                parent=cnt, position=(12, 10), size=(110, 34),
+                label='← Back', text_scale=0.58,
+                bg_color=(0.18, 0.22, 0.30), opacity=0.55,
+                border=True, border_color=ol, border_opacity=0.75, border_thickness=1.1,
+                on_activate_call=_go_back_tr)
 
         GlassButton(
             parent=cnt, position=(c_width - 134, 10), size=(122, 34),
@@ -8406,7 +9380,7 @@ class AlphaPartyWindow(bui.Window):
             border=True, border_color=ol, border_opacity=0.85, border_thickness=1.2,
             on_activate_call=_close)
 
-    def _open_chat_logs_window(self) -> None:
+    def _open_chat_logs_window(self, on_back=None) -> None:
         """Cyber-Glass Chat Logs Manager: Logger ON/OFF + Dated Session Logs (View / Rename / Delete)."""
         c_width, c_height = 530, 440
         ol = getattr(self, '_outline_color', (0.4, 1.0, 0.5))
@@ -8632,8 +9606,24 @@ class AlphaPartyWindow(bui.Window):
         def _close():
             bui.containerwidget(edit=cnt, transition='out_scale')
 
+        def _go_back_logs():
+            _close()
+            if callable(on_back):
+                try:
+                    on_back()
+                except Exception:
+                    pass
+
         ghost_cancel = bui.buttonwidget(parent=cnt, position=(-9000, -9000), size=(1, 1), label='', on_activate_call=_close)
         bui.containerwidget(edit=cnt, cancel_button=ghost_cancel)
+
+        if callable(on_back):
+            GlassButton(
+                parent=cnt, position=(12, 10), size=(110, 34),
+                label='← Back', text_scale=0.58,
+                bg_color=(0.18, 0.22, 0.30), opacity=0.55,
+                border=True, border_color=ol, border_opacity=0.75, border_thickness=1.1,
+                on_activate_call=_go_back_logs)
 
         GlassButton(
             parent=cnt, position=(c_width - 134, 10), size=(122, 34),
@@ -8642,32 +9632,668 @@ class AlphaPartyWindow(bui.Window):
             border=True, border_color=ol, border_opacity=0.85, border_thickness=1.2,
             on_activate_call=_close)
 
+    def _open_customization_window(self) -> None:
+        """Unified Customization & Style Hub: Window Size, Chat Gap, Reply, Colors, Tags & Highlights."""
+        c_width, c_height = 480, 422
+        ol = getattr(self, '_outline_color', (0.4, 1.0, 0.5))
+        uiscale = bui.app.ui_v1.uiscale
+        weak_self = weakref.ref(self)
+        is_clay = (_apw_get_ui_style() == 'clay')
+
+        cnt = bui.containerwidget(
+            size=(c_width, c_height),
+            scale=(1.34 if uiscale is babase.UIScale.SMALL else
+                   1.10 if uiscale is babase.UIScale.MEDIUM else 1.0),
+            transition='in_scale',
+            background=is_clay,
+            color=_apw_clay_panel_color() if is_clay else (0, 0, 0),
+            parent=bui.get_special_widget('overlay_stack'))
+        _draw_panel_bg(cnt, 0, 0, c_width, c_height, color=(0.05, 0.07, 0.11), opacity=0.97)
+        _draw_border(cnt, 0, 0, c_width, c_height, color=ol, opacity=0.86, thickness=1.5)
+
+        bui.textwidget(
+            parent=cnt, position=(c_width * 0.5, c_height - 22), size=(0, 0),
+            h_align='center', v_align='center',
+            text='🎛️ Customization & Style', scale=0.78, color=(1.0, 0.88, 0.35))
+
+        bui.textwidget(
+            parent=cnt, position=(20, 368), size=(0, 0),
+            h_align='left', v_align='center',
+            text='Party Window Size:', scale=0.53, color=(0.82, 0.90, 1.0))
+
+        cur_sz = [_apw_get_window_size_mode()]
+        sz_btns = {}
+        sz_specs = [
+            ('small', 'Small'),
+            ('medium', 'Medium'),
+            ('large', 'Large'),
+        ]
+        btn_gap = 10
+        btn_w = (c_width - 40 - btn_gap * 2) // 3
+
+        def _sync_sz_btns():
+            sel = cur_sz[0]
+            for sk, gb in sz_btns.items():
+                is_s = (sk == sel)
+                gb.set_color(
+                    bg_color=(0.14, 0.38, 0.26) if is_s else (0.10, 0.14, 0.22),
+                    text_color=(1.0, 0.96, 0.48) if is_s else (0.88, 0.94, 1.0),
+                    opacity=0.75 if is_s else 0.45)
+                gb.set_border_color(color=ol if is_s else (0.45, 0.60, 0.80), opacity=0.90 if is_s else 0.35)
+
+        def _pick_size(sk: str, label_name: str):
+            cur_sz[0] = sk
+            babase.app.config['APW_Window_Size'] = sk
+            babase.app.config.commit()
+            _sync_sz_btns()
+            bui.containerwidget(edit=cnt, transition='out_scale')
+            inst = weak_self()
+            if inst is not None:
+                inst._reopen_window()
+            bui.screenmessage(f"Party Window Size: {label_name}", color=(0.45, 1.0, 0.70))
+
+        for idx_s, (sk, slbl) in enumerate(sz_specs):
+            sz_btns[sk] = GlassButton(
+                parent=cnt,
+                position=(20 + idx_s * (btn_w + btn_gap), 324),
+                size=(btn_w, 34),
+                label=slbl, text_scale=0.56,
+                bg_color=(0.10, 0.14, 0.22), opacity=0.45,
+                border=True, border_color=ol, border_opacity=0.50, border_thickness=1.1,
+                on_activate_call=babase.CallPartial(_pick_size, sk, slbl))
+        _sync_sz_btns()
+
+        bui.textwidget(
+            parent=cnt, position=(20, 308), size=(0, 0),
+            h_align='left', v_align='center',
+            text='Small is compact default; Medium & Large scale window & UI',
+            scale=0.40, color=(0.62, 0.74, 0.88), maxwidth=c_width - 40)
+
+        bui.textwidget(
+            parent=cnt, position=(20, 284), size=(0, 0),
+            h_align='left', v_align='center',
+            text='Chat Line Gap:', scale=0.53, color=(0.82, 0.90, 1.0))
+
+        cur_gap = [_apw_get_chat_gap_mode()]
+        gap_btns = {}
+        gap_specs = [
+            ('normal', 'Normal (Max)'),
+            ('compact', 'Compact (-1 Level)'),
+        ]
+        g_bw = (c_width - 40 - 10) // 2
+
+        def _sync_gap_btns():
+            sel = cur_gap[0]
+            for gk, gb in gap_btns.items():
+                is_s = (gk == sel)
+                gb.set_color(
+                    bg_color=(0.14, 0.38, 0.26) if is_s else (0.10, 0.14, 0.22),
+                    text_color=(1.0, 0.96, 0.48) if is_s else (0.88, 0.94, 1.0),
+                    opacity=0.75 if is_s else 0.45)
+                gb.set_border_color(color=ol if is_s else (0.45, 0.60, 0.80), opacity=0.90 if is_s else 0.35)
+
+        def _pick_gap(gk: str, label_name: str):
+            cur_gap[0] = gk
+            babase.app.config['APW_Chat_Gap'] = gk
+            babase.app.config.commit()
+            _sync_gap_btns()
+            inst = weak_self()
+            if inst is not None:
+                inst._rebuild_chat_after_unmute()
+            bui.screenmessage(f"Chat Line Gap: {label_name}", color=(0.45, 1.0, 0.70))
+
+        for idx_g, (gk, glbl) in enumerate(gap_specs):
+            gap_btns[gk] = GlassButton(
+                parent=cnt,
+                position=(20 + idx_g * (g_bw + 10), 240),
+                size=(g_bw, 34),
+                label=glbl, text_scale=0.52,
+                bg_color=(0.10, 0.14, 0.22), opacity=0.45,
+                border=True, border_color=ol, border_opacity=0.50, border_thickness=1.1,
+                on_activate_call=babase.CallPartial(_pick_gap, gk, glbl))
+        _sync_gap_btns()
+
+        bui.textwidget(
+            parent=cnt, position=(20, 218), size=(0, 0),
+            h_align='left', v_align='center',
+            text='Reply Format:', scale=0.53, color=(0.82, 0.90, 1.0))
+
+        rep_on = [_apw_reply_include_name()]
+        rep_btn = GlassButton(
+            parent=cnt, position=(20, 176), size=(c_width - 40, 32),
+            label='', text_scale=0.52,
+            bg_color=(0.14, 0.34, 0.24), opacity=0.55,
+            border=True, border_color=ol, border_opacity=0.75, border_thickness=1.1)
+
+        prev_card = bui.imagewidget(
+            parent=cnt, position=(20, 136), size=(c_width - 40, 32),
+            texture=bui.gettexture('softRect' if is_clay else 'white'),
+            color=(0.05, 0.08, 0.13), opacity=0.90 if is_clay else 0.82)
+        _draw_border(cnt, 20, 136, c_width - 40, 32, color=ol, opacity=0.35, thickness=1.0)
+        rep_prev_txt = bui.textwidget(
+            parent=cnt, position=(30, 152), size=(0, 0),
+            h_align='left', v_align='center',
+            text='', scale=0.46, color=(0.78, 0.95, 1.0), maxwidth=c_width - 60)
+
+        def _sync_reply_ui():
+            en = rep_on[0]
+            rep_btn.set_text(f"Mention Name in Reply: {'ON' if en else 'OFF'}")
+            rep_btn.set_color(
+                bg_color=(0.14, 0.34, 0.24) if en else (0.16, 0.18, 0.24),
+                opacity=0.60 if en else 0.45)
+            rep_btn.set_border_color(color=ol if en else (0.45, 0.58, 0.74), opacity=0.82 if en else 0.45)
+            sample = "Normiii: hello how are....." if en else "hello how are....."
+            bui.textwidget(edit=rep_prev_txt, text=f"Preview: {sample}")
+
+        def _toggle_reply_name():
+            nxt = not rep_on[0]
+            rep_on[0] = nxt
+            babase.app.config['APW_Reply_Include_Name'] = nxt
+            babase.app.config.commit()
+            _sync_reply_ui()
+            bui.screenmessage(
+                f"Mention Name in Reply: {'ON' if nxt else 'OFF'}",
+                color=(0.45, 1.0, 0.70) if nxt else (1.0, 0.80, 0.40))
+
+        rep_btn.set_on_activate(_toggle_reply_name)
+        _sync_reply_ui()
+
+        bui.textwidget(
+            parent=cnt, position=(20, 116), size=(0, 0),
+            h_align='left', v_align='center',
+            text='Visual & Theme Pages:', scale=0.52, color=(0.82, 0.90, 1.0))
+
+        def _nav_sub(fn_name: str):
+            bui.containerwidget(edit=cnt, transition='out_scale')
+            inst = weak_self()
+            if inst is not None:
+                getattr(inst, fn_name)(on_back=inst._open_customization_window)
+
+        sub_w = (c_width - 40 - 16) // 3
+        sub_specs = [
+            ('🎨 Colors & Chat', '_open_colors_window', (0.14, 0.28, 0.44), (0.45, 0.82, 1.0)),
+            ('🏷️ Tag Stickers', '_open_tag_style_window', (0.16, 0.34, 0.28), ol),
+            ('✨ Highlights', '_open_highlight_settings_window', (0.30, 0.22, 0.40), (1.0, 0.84, 0.35)),
+        ]
+        for si, (slbl, sfn, sbg, sbr) in enumerate(sub_specs):
+            GlassButton(
+                parent=cnt, position=(20 + si * (sub_w + 8), 64), size=(sub_w, 38),
+                label=slbl, text_scale=0.50,
+                bg_color=sbg, opacity=0.58,
+                border=True, border_color=sbr, border_opacity=0.80, border_thickness=1.1,
+                on_activate_call=babase.CallPartial(_nav_sub, sfn))
+
+        def _close():
+            bui.containerwidget(edit=cnt, transition='out_scale')
+
+        ghost_cancel = bui.buttonwidget(parent=cnt, position=(-9000, -9000), size=(1, 1), label='', on_activate_call=_close)
+        bui.containerwidget(edit=cnt, cancel_button=ghost_cancel, on_outside_click_call=_close)
+
+        GlassButton(
+            parent=cnt, position=(c_width - 134, 14), size=(114, 34),
+            label='Done', text_scale=0.58,
+            bg_color=(0.16, 0.24, 0.34), opacity=0.55,
+            border=True, border_color=ol, border_opacity=0.85, border_thickness=1.2,
+            on_activate_call=_close)
+
+    def _open_tools_hub_window(self) -> None:
+        """Unified Tools & Automation Hub: quick toggles + navigation to Translate, Logs, Auto Greet & Commands."""
+        c_width, c_height = 470, 336
+        ol = getattr(self, '_outline_color', (0.4, 1.0, 0.5))
+        uiscale = bui.app.ui_v1.uiscale
+        weak_self = weakref.ref(self)
+        is_clay = (_apw_get_ui_style() == 'clay')
+
+        cnt = bui.containerwidget(
+            size=(c_width, c_height),
+            scale=(1.38 if uiscale is babase.UIScale.SMALL else
+                   1.12 if uiscale is babase.UIScale.MEDIUM else 1.0),
+            transition='in_scale',
+            background=is_clay,
+            color=_apw_clay_panel_color() if is_clay else (0, 0, 0),
+            parent=bui.get_special_widget('overlay_stack'))
+        _draw_panel_bg(cnt, 0, 0, c_width, c_height, color=(0.05, 0.07, 0.11), opacity=0.97)
+        _draw_border(cnt, 0, 0, c_width, c_height, color=ol, opacity=0.86, thickness=1.5)
+
+        bui.textwidget(
+            parent=cnt, position=(c_width * 0.5, c_height - 22), size=(0, 0),
+            h_align='center', v_align='center',
+            text='🛠️ Tools & Automation', scale=0.80, color=(1.0, 0.88, 0.35))
+
+        bui.textwidget(
+            parent=cnt, position=(20, 288), size=(0, 0),
+            h_align='left', v_align='center',
+            text='Quick Automation Toggles:', scale=0.50, color=(0.82, 0.90, 1.0))
+
+        ag_on = [bool(babase.app.config.get('APW_AutoGreet_Enabled', True))]
+        log_on = [_apw_is_chatlogger_enabled()]
+        half_w = (c_width - 40 - 10) // 2
+
+        ag_btn = GlassButton(
+            parent=cnt, position=(20, 246), size=(half_w, 34),
+            label='', text_scale=0.52,
+            bg_color=(0.14, 0.34, 0.24), opacity=0.55,
+            border=True, border_color=ol, border_opacity=0.75, border_thickness=1.1)
+        log_btn = GlassButton(
+            parent=cnt, position=(30 + half_w, 246), size=(half_w, 34),
+            label='', text_scale=0.52,
+            bg_color=(0.14, 0.34, 0.24), opacity=0.55,
+            border=True, border_color=ol, border_opacity=0.75, border_thickness=1.1)
+
+        def _sync_toggles():
+            a_v = ag_on[0]
+            l_v = log_on[0]
+            ag_btn.set_text(f"👋 Auto Greet: {'ON' if a_v else 'OFF'}")
+            ag_btn.set_color(bg_color=(0.14, 0.36, 0.24) if a_v else (0.16, 0.18, 0.24), opacity=0.62 if a_v else 0.44)
+            ag_btn.set_border_color(color=ol if a_v else (0.45, 0.58, 0.72), opacity=0.82 if a_v else 0.42)
+            log_btn.set_text(f"📝 Chat Logger: {'ON' if l_v else 'OFF'}")
+            log_btn.set_color(bg_color=(0.14, 0.36, 0.24) if l_v else (0.16, 0.18, 0.24), opacity=0.62 if l_v else 0.44)
+            log_btn.set_border_color(color=ol if l_v else (0.45, 0.58, 0.72), opacity=0.82 if l_v else 0.42)
+
+        def _toggle_ag():
+            ag_on[0] = not ag_on[0]
+            babase.app.config['APW_AutoGreet_Enabled'] = ag_on[0]
+            babase.app.config.commit()
+            _sync_toggles()
+
+        def _toggle_log():
+            log_on[0] = not log_on[0]
+            _apw_set_chatlogger_enabled(log_on[0])
+            if log_on[0]:
+                _apw_chatlog_tick()
+            _sync_toggles()
+
+        ag_btn.set_on_activate(_toggle_ag)
+        log_btn.set_on_activate(_toggle_log)
+        _sync_toggles()
+
+        bui.textwidget(
+            parent=cnt, position=(20, 224), size=(0, 0),
+            h_align='left', v_align='center',
+            text='Open Setup & Managers:', scale=0.50, color=(0.82, 0.90, 1.0))
+
+        def _nav_tool(fn_name: str):
+            bui.containerwidget(edit=cnt, transition='out_scale')
+            inst = weak_self()
+            if inst is not None:
+                getattr(inst, fn_name)(on_back=inst._open_tools_hub_window)
+
+        tool_cards = [
+            ('🌐 Translate Settings', '_open_translate_settings_window', (0.14, 0.28, 0.46), (0.45, 0.85, 1.0)),
+            ('📜 Chat Logs & Viewer', '_open_chat_logs_window', (0.18, 0.26, 0.40), ol),
+            ('👋 Auto Greet Setup', '_open_autogreet_window', (0.16, 0.34, 0.26), (0.45, 1.0, 0.65)),
+            ('🛠️ Custom Commands', '_open_command_maker_window', (0.30, 0.22, 0.38), (1.0, 0.84, 0.38)),
+        ]
+        for idx_t, (tlbl, tfn, tbg, tbr) in enumerate(tool_cards):
+            col_i = idx_t % 2
+            row_i = idx_t // 2
+            bx = 20 + col_i * (half_w + 10)
+            by = 148 if row_i == 0 else 74
+            GlassButton(
+                parent=cnt, position=(bx, by), size=(half_w, 60),
+                label=tlbl, text_scale=0.54,
+                bg_color=tbg, opacity=0.58,
+                border=True, border_color=tbr, border_opacity=0.82, border_thickness=1.2,
+                on_activate_call=babase.CallPartial(_nav_tool, tfn))
+
+        def _close():
+            bui.containerwidget(edit=cnt, transition='out_scale')
+
+        ghost_cancel = bui.buttonwidget(parent=cnt, position=(-9000, -9000), size=(1, 1), label='', on_activate_call=_close)
+        bui.containerwidget(edit=cnt, cancel_button=ghost_cancel, on_outside_click_call=_close)
+
+        GlassButton(
+            parent=cnt, position=(c_width - 134, 14), size=(114, 34),
+            label='Done', text_scale=0.58,
+            bg_color=(0.16, 0.24, 0.34), opacity=0.55,
+            border=True, border_color=ol, border_opacity=0.85, border_thickness=1.2,
+            on_activate_call=_close)
+
+    def _open_highlight_settings_window(self, on_back=None) -> None:
+        """Configure Chat Highlight Keywords, Auto Own-Name Alerts, and Letter-Only Glow."""
+        c_width, c_height = 500, 462
+        ol = getattr(self, '_outline_color', (0.4, 1.0, 0.5))
+        uiscale = bui.app.ui_v1.uiscale
+        weak_self = weakref.ref(self)
+        is_clay = (_apw_get_ui_style() == 'clay')
+
+        cnt = bui.containerwidget(
+            size=(c_width, c_height),
+            scale=(1.30 if uiscale is babase.UIScale.SMALL else
+                   1.08 if uiscale is babase.UIScale.MEDIUM else 1.0),
+            transition='in_scale',
+            background=is_clay,
+            color=_apw_clay_panel_color() if is_clay else (0, 0, 0),
+            parent=bui.get_special_widget('overlay_stack'))
+        if not is_clay:
+            _draw_panel_bg(cnt, 0, 0, c_width, c_height, color=(0.05, 0.07, 0.11), opacity=0.97)
+            _draw_border(cnt, 0, 0, c_width, c_height, color=ol, opacity=0.86, thickness=1.5)
+
+        bui.textwidget(
+            parent=cnt, position=(c_width * 0.5, c_height - 22), size=(0, 0),
+            h_align='center', v_align='center',
+            text='✨ Chat Highlights & Glow', scale=0.80, color=(1.0, 0.88, 0.35))
+
+        cfg_state = _apw_get_highlight_cfg()
+
+        def _commit_and_recolor():
+            _apw_save_highlight_cfg(cfg_state)
+            inst = weak_self()
+            if inst is not None:
+                inst._recolor_chat_items()
+
+        # Live Preview Box (Only the matched keyword letters glow)
+        px, py, pw, ph = 18, 360, c_width - 36, 60
+        bui.imagewidget(
+            parent=cnt, position=(px, py), size=(pw, ph),
+            texture=bui.gettexture('softRect' if is_clay else 'white'),
+            color=(0.04, 0.06, 0.10), opacity=0.88 if is_clay else 0.78)
+        _draw_border(cnt, px, py, pw, ph, color=ol, opacity=0.40, thickness=1.0)
+        bui.textwidget(
+            parent=cnt, position=(px + 10, py + 44), size=(0, 0),
+            h_align='left', v_align='center',
+            text='Player1: anyone ready for next round?', scale=0.48,
+            color=(0.74, 0.82, 0.92), maxwidth=pw - 20)
+        local_list = _apw_get_local_names()
+        sample_term = (cfg_state['keywords'][0] if cfg_state['keywords'] else (local_list[0] if local_list else 'Normiii'))
+        prev_hl_txt = bui.textwidget(
+            parent=cnt, position=(px + 10, py + 18), size=(0, 0),
+            h_align='left', v_align='center',
+            text=f"Friend: hey {sample_term} join scrim!", scale=0.50,
+            color=(0.82, 0.90, 0.98), maxwidth=pw - 20)
+        prev_span_widgets: list = []
+
+        # Row 1: 3 Toggles
+        t_bw = (c_width - 36 - 16) // 3
+        tgl_btns = {}
+
+        def _toggle_flag(key: str):
+            cfg_state[key] = not bool(cfg_state.get(key, True))
+            _commit_and_recolor()
+            _sync_all()
+
+        for ti, (tk, t_lbl_fn) in enumerate((
+            ('enabled', lambda v: f"Highlight: {'ON' if v else 'OFF'}"),
+            ('auto_name', lambda v: f"Own Name: {'ON' if v else 'OFF'}"),
+            ('sound', lambda v: f"Alert Sound: {'ON' if v else 'OFF'}"),
+        )):
+            tgl_btns[tk] = GlassButton(
+                parent=cnt, position=(18 + ti * (t_bw + 8), 318), size=(t_bw, 32),
+                label=t_lbl_fn(cfg_state[tk]), text_scale=0.50,
+                bg_color=(0.14, 0.34, 0.24), opacity=0.55,
+                border=True, border_color=ol, border_opacity=0.70, border_thickness=1.1,
+                on_activate_call=babase.CallPartial(_toggle_flag, tk))
+
+        # Row 2: Glow Intensity + 6 Color Swatches (clean spacing + ✓ marker, zero white bleed)
+        bui.textwidget(
+            parent=cnt, position=(18, 291), size=(0, 0),
+            h_align='left', v_align='center',
+            text='Glow:', scale=0.50, color=(0.82, 0.90, 1.0))
+        int_btns = {}
+
+        def _set_intensity(lv: str):
+            cfg_state['intensity'] = lv
+            _commit_and_recolor()
+            _sync_all()
+
+        for ii, (ik, ilbl) in enumerate((('low', 'Low'), ('medium', 'Med'), ('high', 'High'))):
+            int_btns[ik] = GlassButton(
+                parent=cnt, position=(64 + ii * 50, 275), size=(46, 30),
+                label=ilbl, text_scale=0.48,
+                bg_color=(0.10, 0.14, 0.22), opacity=0.48,
+                border=True, border_color=ol, border_opacity=0.45, border_thickness=1.1,
+                on_activate_call=babase.CallPartial(_set_intensity, ik))
+
+        bui.textwidget(
+            parent=cnt, position=(224, 291), size=(0, 0),
+            h_align='left', v_align='center',
+            text='Color:', scale=0.50, color=(0.82, 0.90, 1.0))
+        sw_btns = []
+
+        def _set_color(rgb_col):
+            cfg_state['color'] = tuple(rgb_col)
+            _commit_and_recolor()
+            _sync_all()
+
+        for ci, (_cname, crgb) in enumerate(_APW_HL_COLORS):
+            sx = 274 + ci * 35
+            sy = 277
+            sw_b = bui.buttonwidget(
+                parent=cnt, position=(sx, sy), size=(26, 26),
+                button_type='square', label='',
+                color=crgb, textcolor=(1.0, 1.0, 1.0), text_scale=0.78,
+                extra_touch_border_scale=0.25,
+                on_activate_call=babase.CallPartial(_set_color, crgb))
+            sw_btns.append((sw_b, crgb))
+
+        # Watch Words + Quick Suggestions
+        bui.textwidget(
+            parent=cnt, position=(18, 255), size=(0, 0),
+            h_align='left', v_align='center',
+            text='Watch Words (tap keyword to remove):', scale=0.49, color=(0.82, 0.90, 1.0))
+
+        sugg_words = ['admin', 'mod', 'scrim', 'help', '1v1', 'gg']
+        bui.textwidget(
+            parent=cnt, position=(18, 231), size=(0, 0),
+            h_align='left', v_align='center',
+            text='Quick:', scale=0.45, color=(0.65, 0.78, 0.92))
+
+        sx_cur = 68
+        for sw in sugg_words:
+            def _add_sugg(word=sw):
+                kws = cfg_state.setdefault('keywords', [])
+                if any(w.lower() == word.lower() for w in kws):
+                    bui.screenmessage(f"'{word}' already added!", color=(1.0, 0.85, 0.35))
+                    return
+                kws.append(word)
+                _commit_and_recolor()
+                _sync_all()
+            GlassButton(
+                parent=cnt, position=(sx_cur, 218), size=(64, 24),
+                label=f"+{sw}", text_scale=0.44,
+                bg_color=(0.14, 0.24, 0.36), opacity=0.52,
+                border=True, border_color=ol, border_opacity=0.45, border_thickness=1.0,
+                on_activate_call=_add_sugg)
+            sx_cur += 68
+
+        kx, ky, kw_box, kh_box = 18, 122, c_width - 36, 88
+        if not is_clay:
+            _draw_panel_bg(cnt, kx, ky, kw_box, kh_box, color=(0.03, 0.05, 0.08), opacity=0.78)
+            _draw_border(cnt, kx, ky, kw_box, kh_box, color=ol, opacity=0.40, thickness=1.0)
+        kw_scroll = bui.scrollwidget(
+            parent=cnt, position=(kx + 4, ky + 4), size=(kw_box - 8, kh_box - 8),
+            color=_apw_clay_panel_color() if is_clay else (0.04, 0.05, 0.08),
+            highlight=False, border_opacity=0.45 if is_clay else 0.0)
+        kw_col = bui.columnwidget(parent=kw_scroll, border=0, margin=4)
+
+        bui.textwidget(
+            parent=cnt, position=(18, 102), size=(0, 0),
+            h_align='left', v_align='center',
+            text='Add Watch Word:', scale=0.49, color=(0.82, 0.90, 1.0))
+        add_field = _draw_glass_textbox(
+            cnt, 18, 62, c_width - 134, 32, ol=ol, text='', max_chars=28,
+            opacity=0.72, border_opacity=0.55, border_thickness=1.0,
+            description='Type watch word (e.g. scrim)')
+
+        def _add_custom_kw():
+            raw_w = (bui.textwidget(query=add_field) or '').strip()
+            if not raw_w:
+                bui.screenmessage('Enter a keyword first!', color=(1.0, 0.4, 0.4))
+                return
+            kws = cfg_state.setdefault('keywords', [])
+            if any(w.lower() == raw_w.lower() for w in kws):
+                bui.screenmessage(f"'{raw_w}' is already in Watch Words!", color=(1.0, 0.85, 0.35))
+                return
+            kws.append(raw_w[:28])
+            try:
+                bui.textwidget(edit=add_field, text='')
+            except Exception:
+                pass
+            _commit_and_recolor()
+            _sync_all()
+
+        GlassButton(
+            parent=cnt, position=(c_width - 108, 62), size=(90, 32),
+            label='+ Add', text_scale=0.52,
+            bg_color=(0.14, 0.42, 0.26), opacity=0.60,
+            border=True, border_color=(0.35, 1.0, 0.55), border_opacity=0.80, border_thickness=1.1,
+            on_activate_call=_add_custom_kw)
+
+        def _clear_kws():
+            cfg_state['keywords'] = []
+            _commit_and_recolor()
+            _sync_all()
+
+        def _sync_all():
+            for ch in kw_col.get_children():
+                ch.delete()
+            en = bool(cfg_state.get('enabled', True))
+            au = bool(cfg_state.get('auto_name', True))
+            sd = bool(cfg_state.get('sound', True))
+            tgl_btns['enabled'].set_text(f"Highlight: {'ON' if en else 'OFF'}")
+            tgl_btns['auto_name'].set_text(f"Own Name: {'ON' if au else 'OFF'}")
+            tgl_btns['sound'].set_text(f"Alert Sound: {'ON' if sd else 'OFF'}")
+            for tk, v in (('enabled', en), ('auto_name', au), ('sound', sd)):
+                tgl_btns[tk].set_color(
+                    bg_color=(0.14, 0.36, 0.24) if v else (0.16, 0.18, 0.24),
+                    opacity=0.62 if v else 0.44)
+                tgl_btns[tk].set_border_color(color=ol if v else (0.45, 0.58, 0.72), opacity=0.82 if v else 0.40)
+
+            cur_i = cfg_state.get('intensity', 'medium')
+            for ik, gb in int_btns.items():
+                is_s = (ik == cur_i)
+                gb.set_color(
+                    bg_color=(0.18, 0.38, 0.28) if is_s else (0.10, 0.14, 0.22),
+                    text_color=(1.0, 0.96, 0.48) if is_s else (0.85, 0.92, 1.0),
+                    opacity=0.72 if is_s else 0.44)
+                gb.set_border_color(color=ol if is_s else (0.45, 0.58, 0.72), opacity=0.88 if is_s else 0.35)
+
+            hc = cfg_state.get('color', (1.0, 0.80, 0.24))
+            for sw_b, crgb in sw_btns:
+                dist = abs(hc[0] - crgb[0]) + abs(hc[1] - crgb[1]) + abs(hc[2] - crgb[2])
+                try:
+                    bui.buttonwidget(edit=sw_b, label='✓' if dist < 0.06 else '')
+                except Exception:
+                    pass
+
+            # Update Live Preview Row (glow ONLY on the matched keyword letters)
+            for pwgt in prev_span_widgets:
+                try:
+                    pwgt.delete()
+                except Exception:
+                    pass
+            prev_span_widgets.clear()
+            s_term = (cfg_state['keywords'][0] if cfg_state.get('keywords') else (local_list[0] if local_list else 'Normiii'))
+            prev_msg = f"Friend: hey {s_term} join scrim!"
+            bui.textwidget(edit=prev_hl_txt, text=prev_msg, color=(0.82, 0.90, 0.98))
+            if en:
+                p_spans = _apw_find_highlight_spans(prev_msg, cfg_state, force_terms=[s_term])
+                prev_span_widgets.extend(_apw_build_span_glow_widgets(
+                    parent=cnt, disp=prev_msg, spans=p_spans,
+                    base_x=px + 10, center_y=py + 18, row_h=22,
+                    t_scale=0.50, max_w=pw - 20, hl_col=hc, hl_int=cur_i))
+
+            kws = cfg_state.get('keywords', [])
+            row_w = kw_box - 24
+            if not kws:
+                bui.textwidget(
+                    parent=kw_col, size=(row_w, 60),
+                    h_align='center', v_align='center',
+                    text=('No custom words added.\n' +
+                          ('Own-Name alerts are active! Tap +admin or type a word below.' if au
+                           else 'Tap +admin above or add a watch word below.')),
+                    color=(0.66, 0.78, 0.90), scale=0.46)
+                return
+            cols = 3
+            chip_gap = 6
+            chip_w = (row_w - chip_gap * (cols - 1)) // cols
+            for r_start in range(0, len(kws), cols):
+                r_c = bui.containerwidget(parent=kw_col, size=(row_w, 30), background=False)
+                for ci_k, word in enumerate(kws[r_start:r_start + cols]):
+                    real_idx = r_start + ci_k
+
+                    def _rem(idx_rem=real_idx):
+                        kl = cfg_state.get('keywords', [])
+                        if 0 <= idx_rem < len(kl):
+                            kl.pop(idx_rem)
+                            _commit_and_recolor()
+                            _sync_all()
+
+                    GlassButton(
+                        parent=r_c, position=(ci_k * (chip_w + chip_gap), 2), size=(chip_w, 26),
+                        label=f"{word}  ✕", text_scale=0.45,
+                        bg_color=(0.24, 0.22, 0.34), opacity=0.58,
+                        border=True, border_color=hc, border_opacity=0.65, border_thickness=1.0,
+                        on_activate_call=_rem)
+
+        _sync_all()
+
+        def _close():
+            bui.containerwidget(edit=cnt, transition='out_scale')
+
+        def _go_back_hl():
+            _close()
+            if callable(on_back):
+                try:
+                    on_back()
+                except Exception:
+                    pass
+
+        ghost_cancel = bui.buttonwidget(parent=cnt, position=(-9000, -9000), size=(1, 1), label='', on_activate_call=_close)
+        bui.containerwidget(edit=cnt, cancel_button=ghost_cancel, on_outside_click_call=_close)
+
+        if callable(on_back):
+            GlassButton(
+                parent=cnt, position=(18, 14), size=(94, 32),
+                label='← Back', text_scale=0.52,
+                bg_color=(0.18, 0.22, 0.30), opacity=0.55,
+                border=True, border_color=ol, border_opacity=0.75, border_thickness=1.1,
+                on_activate_call=_go_back_hl)
+            GlassButton(
+                parent=cnt, position=(122, 14), size=(114, 32),
+                label='Clear Words', text_scale=0.48,
+                bg_color=(0.40, 0.16, 0.18), opacity=0.52,
+                border=True, border_color=(1.0, 0.45, 0.45), border_opacity=0.70, border_thickness=1.0,
+                on_activate_call=_clear_kws)
+        else:
+            GlassButton(
+                parent=cnt, position=(18, 14), size=(112, 32),
+                label='Clear Words', text_scale=0.48,
+                bg_color=(0.40, 0.16, 0.18), opacity=0.52,
+                border=True, border_color=(1.0, 0.45, 0.45), border_opacity=0.70, border_thickness=1.0,
+                on_activate_call=_clear_kws)
+
+        GlassButton(
+            parent=cnt, position=(c_width - 126, 14), size=(108, 32),
+            label='Done', text_scale=0.58,
+            bg_color=(0.16, 0.24, 0.34), opacity=0.55,
+            border=True, border_color=ol, border_opacity=0.85, border_thickness=1.2,
+            on_activate_call=_close)
+
     def _on_menu_button_press(self):
+        global screenmsg
         is_muted = babase.app.config.resolve('Chat Muted')
-        ag_on = bool(babase.app.config.get('APW_AutoGreet_Enabled', True))
-        hp_on = _apw_show_header_players()
         is_clay = (getattr(self, '_ui_style', 'glass') == 'clay')
         ui_lbl = "🎨 Switch to Glass UI" if is_clay else "🧱 Switch to Clay UI"
         upd_avail = bool(_apw_update_state.get("available"))
         upd_tag = f"🔔 Updates (v{_apw_update_state.get('remote_version', 'New')})" if upd_avail else "🚀 Updates"
         choices = [
             "toggle_ui_style",
-            "mute", "color", "screenmsg", "translate", "chat_logs",
-            "autogreet", "cmd_maker",
-            "updates", "help", "credits",
+            "mute",
+            "screenmsg",
+            "customize_hub",
+            "tools_hub",
+            "updates",
+            "info_hub",
         ]
         choices_display = [
             ui_lbl,
             "🔊 Unmute Chat" if is_muted else "🔇 Mute Chat",
-            "🎨 Colors & Chat Style",
-            "👁️ Toggle Screen Messages",
-            "🌐 Translate Settings",
-            "📜 Chat Logs & Logger",
-            f"👋 Auto Greet Setup ({'ON' if ag_on else 'OFF'})",
-            "🛠️ Custom Command Maker",
+            f"👁️ Screen Msgs: {'ON' if screenmsg else 'OFF'}",
+            "🎛️ Customization & Style",
+            "🛠️ Tools & Automation",
             upd_tag,
-            "❓ Help & Feature Guide",
-            "ℹ️ Credits & About",
+            "ℹ️ Help & Credits",
         ]
         self._popup_type = "menu"
         AlphaPopupMenu(
@@ -8965,16 +10591,16 @@ class AlphaPartyWindow(bui.Window):
         if not _apw_update_state.get("checked") and not _apw_update_state.get("checking"):
             _recheck()
 
-    def _open_help_window(self) -> None:
-        """Clean, user-friendly scrollable guide covering all Party Window features."""
+    def _open_info_hub_window(self, initial_tab: str = "guide") -> None:
+        """Unified Info Hub combining the scrollable Feature Guide and Credits & Repo tab."""
         ol = getattr(self, '_outline_color', (0.4, 1.0, 0.5))
-        c_w, c_h = 510, 425
+        c_w, c_h = 510, 442
         uiscale = bui.app.ui_v1.uiscale
         is_clay = (_apw_get_ui_style() == 'clay')
         cnt = bui.containerwidget(
             size=(c_w, c_h),
-            scale=(1.40 if uiscale is babase.UIScale.SMALL else
-                   1.14 if uiscale is babase.UIScale.MEDIUM else 1.0),
+            scale=(1.36 if uiscale is babase.UIScale.SMALL else
+                   1.12 if uiscale is babase.UIScale.MEDIUM else 1.0),
             transition='in_scale',
             background=is_clay,
             color=_apw_clay_panel_color() if is_clay else (0, 0, 0),
@@ -8986,14 +10612,22 @@ class AlphaPartyWindow(bui.Window):
         bui.textwidget(
             parent=cnt, position=(c_w * 0.5, c_h - 20), size=(0, 0),
             h_align='center', v_align='center',
-            text='❓ Party Window — Help & Guide', scale=0.80, color=(1.0, 0.88, 0.35))
-        bui.textwidget(
-            parent=cnt, position=(c_w * 0.5, c_h - 40), size=(0, 0),
-            h_align='center', v_align='center',
-            text='Quick reference for every button, tab & customization option',
-            scale=0.47, color=(0.68, 0.78, 0.90))
+            text='ℹ️ Help, Guide & Credits', scale=0.80, color=(1.0, 0.88, 0.35))
 
-        scroll_x, scroll_y, scroll_w, scroll_h = 10, 52, c_w - 20, c_h - 104
+        cur_tab = [initial_tab if initial_tab in ("guide", "credits") else "guide"]
+        half_t = (c_w - 30) // 2
+        tab_guide = GlassButton(
+            parent=cnt, position=(12, c_h - 64), size=(half_t, 30),
+            label='📖 Feature Guide', text_scale=0.52,
+            bg_color=(0.14, 0.34, 0.26), opacity=0.58,
+            border=True, border_color=ol, border_opacity=0.80, border_thickness=1.1)
+        tab_cred = GlassButton(
+            parent=cnt, position=(18 + half_t, c_h - 64), size=(half_t, 30),
+            label='✨ Credits & Version', text_scale=0.52,
+            bg_color=(0.10, 0.14, 0.22), opacity=0.48,
+            border=True, border_color=ol, border_opacity=0.45, border_thickness=1.1)
+
+        scroll_x, scroll_y, scroll_w, scroll_h = 10, 52, c_w - 20, c_h - 126
         _draw_panel_bg(cnt, scroll_x, scroll_y, scroll_w, scroll_h, color=(0.02, 0.04, 0.07), opacity=0.72)
         _draw_border(cnt, scroll_x, scroll_y, scroll_w, scroll_h, color=ol, opacity=0.48, thickness=1.1)
         scroll = bui.scrollwidget(
@@ -9003,48 +10637,91 @@ class AlphaPartyWindow(bui.Window):
         col = bui.columnwidget(parent=scroll, border=0, margin=4)
 
         sections = [
-            ("🧱 Clay vs Glass UI Modes",
+            ("🧱 Clay vs Glass UI & Window Size",
              "Switch anytime between Classic Clay and Modern Glass UI via ⚙ Menu -> Switch UI Mode.\n"
-             "Both feature unified Chat-only layout with top ★ Servers, 🕒 History & compact side docks."),
+             "Use ⚙ -> Customization & Style for Small / Medium / Large size, Chat Gap, and Reply Name toggle."),
+            ("✨ Keyword Highlights & Letter Glow",
+             "Open ⚙ -> Customization & Style -> Highlights to watch keywords & your own V2/profile/nick.\n"
+             "Only matched letters glow cleanly with your chosen color, intensity & alert chime."),
             ("💬 Chat, Selection & Navigation",
-             "Tap any message to Translate / Revert, Copy, or Reply.\n"
-             "Use sculpted ▲ / ▼ beside Quick and the right dock (🕒 / 👥 / 🌐 / Copy / Reply) for fast actions."),
+             "Tap any message to Translate / Revert, Copy, or Reply (use ▲ / ▼ and right dock buttons).\n"
+             "Left dock has ↺ Rejoin to reconnect fast; top bar has ★ Saved Servers & 🕒 Visit History."),
             ("⚡ Quick Replies, Icons & ⭐ Favourites",
              "Tap Quick for phrases or Manage Quick Replies to add, delete & reset replies.\n"
              "Tap the Icon button beside Quick for ⭐ Favourites (Slot #1 sets the button icon)."),
             ("🌐 Universal & Romanized Translate",
              "Tap 🌐 on the right dock to toggle whole-chat translation, or translate one chat via tap.\n"
-             "Settings -> Translate sets From & Into languages, including Romanized chat."),
+             "Open ⚙ -> Tools & Automation -> Translate Settings to pick From/Into languages & Romanized mode."),
             ("👥 Player Pills, Mention & Sticker Styles",
              "Tap any player pill under the Party Name for Kick Vote, Mention, Kick, Commands, Mute, Auto Greet, Complaint & Info.\n"
-             "Use ⚙ -> Colors & Chat Style (live preview) and Tag Stickers (animated styles + Sync All / Wave flow).\n"
-             "Use 🔄 beside the player pills to cycle Profile / V2 Tag / Nickname display."),
-            ("🛠️ Commands, Auto Greet & Player Lists",
-             "Tap 👥 on the right dock for Online player actions, Mute, Nicks, Auto Greet & Complaints.\n"
-             "Command Maker supports {cid}, {acc}, {name}, {nick}, {aid}, {me}, {dur} & {reason} tags."),
-            ("🚀 Saved Servers, History & Dot Commands",
-             "Tap ★ beside Sorry! to Save, Add, Join or Delete servers, and 🕒 for Server Visit History.\n"
-             "Updates are manual via banner or ⚙ -> Updates. Shortcuts: .ip  •  .ping  •  .info  •  .save"),
+             "Customize Colors & Tag Stickers (animated pills + Sync All / Wave) inside ⚙ -> Customization & Style."),
+            ("🛠️ Tools, Commands, Saved Servers & Dot Cmds",
+             "Tap ★ for live player counts (cur/max), UDP ping / Closed detection, 📌 Pin & Edit.\n"
+             "Tools & Automation has Auto Greet, Chat Logs & Custom Commands. Shortcuts: .ip • .ping • .info • .save"),
         ]
 
-        card_w = scroll_w - 24
-        for title_s, body_s in sections:
-            lines = body_s.split('\n')
-            card_h = 30 + len(lines) * 16
-            rc = bui.containerwidget(parent=col, size=(card_w, card_h), background=False)
-            _draw_panel_bg(rc, 0, 2, card_w, card_h - 4, color=(0.08, 0.12, 0.18), opacity=0.68)
-            _draw_border(rc, 0, 2, card_w, card_h - 4, color=ol, opacity=0.35, thickness=1.0)
-            bui.textwidget(
-                parent=rc, position=(10, card_h - 14), size=(0, 0),
-                h_align='left', v_align='center',
-                text=title_s, scale=0.56, color=(0.55, 0.96, 1.0), maxwidth=card_w - 20)
-            y_ln = card_h - 32
-            for ln in lines:
+        def _populate_tab():
+            for ch in col.get_children():
+                ch.delete()
+            is_g = (cur_tab[0] == "guide")
+            tab_guide.set_color(bg_color=(0.14, 0.34, 0.26) if is_g else (0.10, 0.14, 0.22), opacity=0.68 if is_g else 0.45)
+            tab_guide.set_border_color(color=ol if is_g else (0.45, 0.58, 0.72), opacity=0.88 if is_g else 0.40)
+            tab_cred.set_color(bg_color=(0.14, 0.34, 0.26) if not is_g else (0.10, 0.14, 0.22), opacity=0.68 if not is_g else 0.45)
+            tab_cred.set_border_color(color=ol if not is_g else (0.45, 0.58, 0.72), opacity=0.88 if not is_g else 0.40)
+
+            card_w = scroll_w - 24
+            if is_g:
+                for title_s, body_s in sections:
+                    lines = body_s.split('\n')
+                    card_h = 30 + len(lines) * 16
+                    rc = bui.containerwidget(parent=col, size=(card_w, card_h), background=False)
+                    _draw_panel_bg(rc, 0, 2, card_w, card_h - 4, color=(0.08, 0.12, 0.18), opacity=0.68)
+                    _draw_border(rc, 0, 2, card_w, card_h - 4, color=ol, opacity=0.35, thickness=1.0)
+                    bui.textwidget(
+                        parent=rc, position=(10, card_h - 14), size=(0, 0),
+                        h_align='left', v_align='center',
+                        text=title_s, scale=0.54, color=(0.55, 0.96, 1.0), maxwidth=card_w - 20)
+                    y_ln = card_h - 32
+                    for ln in lines:
+                        bui.textwidget(
+                            parent=rc, position=(12, y_ln), size=(0, 0),
+                            h_align='left', v_align='center',
+                            text=ln, scale=0.44, color=(0.86, 0.92, 0.98), maxwidth=card_w - 24)
+                        y_ln -= 15
+            else:
+                cr = bui.containerwidget(parent=col, size=(card_w, 250), background=False)
+                _draw_panel_bg(cr, 0, 4, card_w, 242, color=(0.08, 0.11, 0.16), opacity=0.60)
+                _draw_border(cr, 0, 4, card_w, 242, color=ol, opacity=0.35, thickness=1.0)
                 bui.textwidget(
-                    parent=rc, position=(12, y_ln), size=(0, 0),
-                    h_align='left', v_align='center',
-                    text=ln, scale=0.45, color=(0.86, 0.92, 0.98), maxwidth=card_w - 24)
-                y_ln -= 15
+                    parent=cr, position=(card_w * 0.5, 212), size=(0, 0),
+                    h_align='center', v_align='center',
+                    text=f'⚡ Alpha Party Window v{version_str}', scale=0.84, color=(1.0, 0.88, 0.32))
+                bui.textwidget(
+                    parent=cr, position=(card_w * 0.5, 180), size=(0, 0),
+                    h_align='center', v_align='center',
+                    text='Created by @chrosticey', scale=0.62, color=(0.70, 0.92, 1.0))
+                bui.textwidget(
+                    parent=cr, position=(card_w * 0.5, 134), size=(0, 0),
+                    h_align='center', v_align='center',
+                    text='Made for late-night lobbies, clean chats,\nand smooth vibes between friends.',
+                    scale=0.50, color=(0.76, 0.82, 0.90), maxwidth=card_w - 40)
+                bui.textwidget(
+                    parent=cr, position=(card_w * 0.5, 84), size=(0, 0),
+                    h_align='center', v_align='center',
+                    text='Huge inspiration from Fluffy Party Window & Advanced Party Window',
+                    scale=0.45, color=(0.58, 0.78, 0.92), maxwidth=card_w - 30)
+                bui.textwidget(
+                    parent=cr, position=(card_w * 0.5, 42), size=(0, 0),
+                    h_align='center', v_align='center',
+                    text='github.com/chrosticey/Alpha-party-window', scale=0.44, color=(0.48, 0.88, 0.65))
+
+        def _set_tab(tname: str):
+            cur_tab[0] = tname
+            _populate_tab()
+
+        tab_guide.set_on_activate(babase.CallPartial(_set_tab, "guide"))
+        tab_cred.set_on_activate(babase.CallPartial(_set_tab, "credits"))
+        _populate_tab()
 
         def _close():
             try:
@@ -9054,7 +10731,7 @@ class AlphaPartyWindow(bui.Window):
             bui.containerwidget(edit=cnt, transition='out_scale')
 
         ghost_cancel = bui.buttonwidget(parent=cnt, position=(-9000, -9000), size=(1, 1), label='', on_activate_call=_close)
-        bui.containerwidget(edit=cnt, cancel_button=ghost_cancel)
+        bui.containerwidget(edit=cnt, cancel_button=ghost_cancel, on_outside_click_call=_close)
 
         GlassButton(
             parent=cnt, position=(c_w - 34, c_h - 34), size=(26, 26),
@@ -9063,86 +10740,16 @@ class AlphaPartyWindow(bui.Window):
             border_opacity=0.80, border_thickness=1.2, on_activate_call=_close)
         GlassButton(
             parent=cnt, position=(c_w * 0.5 - 65, 10), size=(130, 34),
-            label='Got It', text_scale=0.66,
+            label='Done', text_scale=0.64,
             bg_color=(0.14, 0.36, 0.28), opacity=0.55,
             border=True, border_color=ol, border_opacity=0.85, border_thickness=1.2,
             on_activate_call=_close)
 
+    def _open_help_window(self) -> None:
+        self._open_info_hub_window("guide")
+
     def _open_credits_window(self):
-        ol = getattr(self, '_outline_color', (0.4, 1.0, 0.5))
-        c_w, c_h = 390, 212
-        is_clay = (_apw_get_ui_style() == 'clay')
-        cnt = bui.containerwidget(
-            size=(c_w, c_h),
-            transition='in_scale',
-            background=is_clay,
-            color=_apw_clay_panel_color() if is_clay else (0, 0, 0),
-            parent=bui.get_special_widget('overlay_stack'))
-
-        _draw_panel_bg(cnt, 0, 0, c_w, c_h, color=(0.05, 0.07, 0.11), opacity=0.95)
-        _draw_border(cnt, 0, 0, c_w, c_h, color=ol, opacity=0.85, thickness=1.5)
-
-        bui.textwidget(
-            parent=cnt,
-            position=(c_w * 0.5, c_h - 32),
-            size=(0, 0),
-            h_align='center', v_align='center',
-            text=f'Alpha Party Window v{version_str}',
-            scale=0.88,
-            color=(1.0, 0.85, 0.30))
-
-        bui.textwidget(
-            parent=cnt,
-            position=(c_w * 0.5, c_h - 62),
-            size=(0, 0),
-            h_align='center', v_align='center',
-            text='by @chrosticey',
-            scale=0.66,
-            color=(0.75, 0.90, 1.0))
-
-        _draw_panel_bg(cnt, 18, 58, c_w - 36, 68, color=(0.08, 0.11, 0.16), opacity=0.45)
-        _draw_border(cnt, 18, 58, c_w - 36, 68, color=ol, opacity=0.25, thickness=1.0)
-        bui.textwidget(
-            parent=cnt,
-            position=(c_w * 0.5, 102),
-            size=(0, 0),
-            h_align='center', v_align='center',
-            text='Made for late-night lobbies, clean chats,\nand smooth vibes between friends.',
-            scale=0.48,
-            color=(0.56, 0.62, 0.72),
-            maxwidth=c_w - 56)
-        bui.textwidget(
-            parent=cnt,
-            position=(c_w * 0.5, 71),
-            size=(0, 0),
-            h_align='center', v_align='center',
-            text='- chrosticey',
-            scale=0.46,
-            color=(0.48, 0.54, 0.64))
-
-        def _close():
-            bui.getsound('swish').play()
-            bui.containerwidget(edit=cnt, transition='out_scale')
-
-        ghost_cancel = bui.buttonwidget(
-            parent=cnt, position=(-9000, -9000), size=(1, 1), label='',
-            on_activate_call=babase.CallStrict(_close))
-        bui.containerwidget(edit=cnt, cancel_button=ghost_cancel)
-
-        GlassButton(
-            parent=cnt,
-            position=(c_w - 34, c_h - 34),
-            size=(26, 26),
-            label='✕',
-            text_scale=0.8,
-            bg_color=(0.18, 0.08, 0.09),
-            opacity=0.35,
-            text_color=(0.95, 0.50, 0.50),
-            border=True,
-            border_color=(1.0, 0.40, 0.45),
-            border_opacity=0.80,
-            border_thickness=1.2,
-            on_activate_call=_close)
+        self._open_info_hub_window("credits")
 
         GlassButton(
             parent=cnt,

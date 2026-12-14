@@ -1,6 +1,37 @@
-# Changelog — Alpha Party Window
+# 📋 Changelog — Alpha Party Window
 
-## v1.4 (Internal Updater Tag: v1.40)
+All notable updates and fixes for **Alpha Party Window** by `@chrosticey`.
+
+---
+
+## v1.43
+### ✨ Added
+- **Clean 7-Item Settings Menu & Combined Hubs**:
+  - Kept quick-use toggles at the top level of `⚙` (`Switch Clay/Glass UI`, `Mute/Unmute Chat`, `Screen Msgs: ON/OFF`, `Updates`).
+  - **🎛️ Customization & Style Hub**: Unified dashboard with Window Size (`Small`, `Medium`, `Large`), Chat Line Gap (`Normal`, `Compact`), Mention Name in Reply (`ON/OFF`), plus navigation (with `← Back` buttons) to **Colors & Chat**, **Tag Stickers**, and **Highlights & Glow**.
+  - **🛠️ Tools & Automation Hub**: Quick `Auto Greet` and `Chat Logger` toggles plus a 2×2 grid (with `← Back` buttons) for **Translate Settings**, **Chat Logs**, **Auto Greet Setup**, and **Custom Commands**.
+  - **ℹ️ Help & Credits Hub**: Combined tabbed window for the scrollable **Feature Guide** and **Credits & Version** view.
+- **Keyword-Only Chat Highlights & Letter Glow**:
+  - Watches custom keywords and your own V2 / profile / nickname letters (without needing `@` and without triggering on your own `sender:` prefix).
+  - Pure neon glyph bloom glow contoured strictly around **only the matched word's letters** (no background highlight strip).
+  - Customization screen across both **Clay** and **Glass** UI with a Live Preview box, `Highlight` / `Own Name` / `Alert Sound` toggles, `Low / Med / High` glow intensity, 6 swatch colors with crisp `✓` indicator, Quick Suggestion pills, custom watch-word input, and cooldown-protected alert chime.
+- **Saved Servers Live Player Count, Ping & Pinning**:
+  - Live public directory **`cur/max` player counts** (e.g. `● 5/10 • 68ms`), UDP `0x0b/0x0c` latency ping, and automatic **`● Closed`** offline status detection across both **Clay** and **Glass** UI.
+  - **`📌` Pin-to-Top** button keeping pinned servers sorted at the top with a subtle gold highlight, **`Edit`** button to modify saved servers while preserving pin state, and **`🔄 Refresh Ping`** button.
+- **Left Dock Rejoin & Enlarged Nav Controls**:
+  - Added a **`↺ Rejoin`** button to the left border dock for quick server reconnection, and enlarged the `▲` / `▼` chat navigation buttons.
+
+### 🔧 Fixed & Improved
+- Fixed active color swatch bleed (`✓` indicator + spaced swatches) and **Add Watch Word** spacing inside **Chat Highlights & Glow**.
+- Fixed **Player Tag Stickers & Preview** bottom button overlap by separating `Anim: Sync All / Wave` cleanly onto its own row above `← Back` and `Done`, and removed the duplicate `Tag Stickers` button from **Colors & Chat**.
+- Fixed chat synchronization (`_sync_missing_chats`) so incoming messages appear reliably without missing lines.
+- Fixed textbox label overlaps across sub-windows and removed extra on-screen notices during name refreshes and reply quotes.
+- Fixed Dev Console one-liner `install.py` path handling on Android & desktop builds to use `_babase.env()["python_directory_user"]` cleanly without `/data/.bombsquad` permission errors.
+- Replaced deprecated `textwidget` `on_return_press_call` with `on_submit_call` across Clay & Glass chat inputs to remove console warnings.
+
+---
+
+## v1.4 *(Internal Updater Tag: v1.40)*
 - **Unified Single-Tab Chat UI**: Switched both Classic Clay and Modern Glass modes to a clean Chat-only layout with a toggle in Settings, top-bar Saved Servers (`★`), and external border action docks (`🕒`, `👥`, `🌐`, `Copy`, `Reply`).
 - **Animated Moody V2 Tag Stickers**: Added dark, non-bright animated pill styles (`Obsidian Mist`, `Crimson Velvet`, `Midnight Cobalt`, `Amethyst Dusk`, `Abyssal Slate`, `Smoked Rose`, `Ash Ember`, `Eclipse Drift`, plus `Plain`) with clean translucent rounded interiors and outer glow halos.
 - **Tag Stickers Sync All & Wave Flow**: Added `Sync All` and `Wave` animation options inside the **Tag Stickers** preview window (`Wave` default), alongside a 3-pill live preview.
@@ -12,7 +43,7 @@
   - Ordered player-tag menu cleanly: `Vote to Kick`, `Mention`, `Kick (cid)`, `Custom Cmd`, `Mute Chat`, `Auto Greet`, `Complaint`, `Player Info` (scrollable 4-button list, no emojis).
   - Removed `@` and type prefixes (`Profile Name`, `V2 Tag`, `Nickname`) from Mention picker and inserted text; clean Reply formatting without `@` or quotes.
   - Nickname refresh mode now displays `No Nick` when no custom nickname is saved.
-  - Streamlined Settings menu (removed duplicate Tag Stickers and Player Lists items; placed `Colors & Chat Style` at 3rd position; removed `Sync Outlines` from Clay UI).
+  - Streamlined Settings menu and removed unused `Sync Outlines` from Clay UI.
   - Fixed bottom chat spacing so new messages remain visible on window open without scrolling.
 
 ---
@@ -20,7 +51,7 @@
 ## v1.32
 - **3-Way Mention Selector**: Added choice to mention players by Profile Name, Account Tag (`V2`), or Custom Nickname with auto-switch to Chat input.
 - **3-Way Header Name Cycle**: Upgraded the header `🔄` refresh button to cycle between Profile Names, Account Names, and Nicknames.
-- **Zero-Bury Chat Bottom Anchor**: Relocated the visualizer strip to the top header and added a 24px bottom spacer anchor with multi-frame scroll timers so the newest chat lines are never buried behind bottom controls.
+- **Zero-Bury Chat Bottom Anchor**: Relocated the visualizer strip to the top header and added a bottom spacer anchor with multi-frame scroll timers so the newest chat lines are never buried behind bottom controls.
 - **Mobile Input Polish**: Stretched the bottom input bar and enlarged the `Send` button with zero left-margin text alignment.
 
 ---

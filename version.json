@@ -15,6 +15,7 @@
     "Fixed active color swatch indicator and textbox spacing in Chat Highlights & Glow across Clay & Glass UI",
     "Fixed chat message synchronization so incoming chats always appear without missing lines",
     "Fixed textbox label overlaps across sub-windows and removed extra on-screen spam notifications",
-    "Updated Android/Dev Console one-liner installer to auto-detect the active BombSquad user mods path without permission errors"
+    "Updated Android/Dev Console one-liner installer to auto-detect the active BombSquad user mods path without permission errors",
+    "Replaced deprecated textwidget on_return_press_call argument with on_submit_call across Clay & Glass chat inputs"
   ]
 }

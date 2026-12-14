@@ -3506,7 +3506,7 @@ class AlphaPartyWindow(bui.Window):
             border_opacity=0.65)
         self._columnwidget = bui.columnwidget(parent=self._scrollwidget, border=2, margin=0)
 
-        bui.textwidget(edit=self._text_field, on_return_press_call=self._send_chat_message)
+        bui.textwidget(edit=self._text_field, on_submit_call=self._send_chat_message)
         bui.containerwidget(edit=self._root_widget, selected_child=self._text_field)
 
     def _build_glass_ui(self, origin: Sequence[float] = (0, 0)) -> None:
@@ -3819,7 +3819,7 @@ class AlphaPartyWindow(bui.Window):
 
         self._columnwidget = bui.columnwidget(parent=self._scrollwidget, border=2, margin=0)
 
-        bui.textwidget(edit=self._text_field, on_return_press_call=self._send_chat_message)
+        bui.textwidget(edit=self._text_field, on_submit_call=self._send_chat_message)
         bui.containerwidget(edit=self._root_widget, selected_child=self._text_field)
 
         self._build_chat_nav_bar()

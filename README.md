@@ -1,9 +1,9 @@
 <div align="center">
 
 # ⚡ Alpha Party Window
-### *A sleek, Classic Clay & Cyber-Glass Party Window overhaul for BombSquad — fast, expressive, and crafted for players.*
+### *A sleek, Dual Clay & Cyber-Glass Party Window overhaul for BombSquad — fast, expressive, and crafted for players.*
 
-![Version](https://img.shields.io/badge/version-1.4-00e5ff?style=for-the-badge)
+![Version](https://img.shields.io/badge/version-1.43-00e5ff?style=for-the-badge)
 ![API](https://img.shields.io/badge/BombSquad%20API-9-ff9100?style=for-the-badge)
 ![License](https://img.shields.io/badge/license-MIT-00e676?style=for-the-badge)
 ![Platform](https://img.shields.io/badge/platform-Android%20%7C%20PC%20%7C%20Mac-9e9e9e?style=for-the-badge)
@@ -18,19 +18,16 @@
 
 | ✨ Feature | 📝 Description |
 |------------|----------------|
-| 🧱 **Unified Clay & Glass UI** | Clean single-tab **Chat** layout in both **Classic Clay** *(with sculpted clay nav dock)* and **Modern Glass** modes — switch anytime in `⚙` Menu |
-| 🏷️ **Animated V2 Tag Stickers** | Dark moody animated player tag stickers (*Obsidian Mist, Crimson Velvet, Midnight Cobalt, Amethyst Dusk, Abyssal Slate, Smoked Rose, Ash Ember, Eclipse Drift, Plain*) with **Sync All / Wave** flow & live 3-pill preview |
-| 🎨 **Colors & Live Preview** | Window color presets, RGB/Hex custom color picker, **Live Preview** card for Roster Player & Nickname colors *(plus `Sync Outlines` in Glass UI)* |
+| 🧱 **Dual Clay & Cyber-Glass UI** | Switch anytime between classic **Clay UI** and **Glass UI** in a unified Chat layout with sculpted external side & top docks, plus **Small / Medium / Large** sizing |
+| ✨ **Keyword-Only Text Glow & Alerts** | Automatically glows **only matched watch words** and your own V2 / profile / nickname letters (no background strip), with alert sound, 6 colors, `Low/Med/High` glow & Live Preview |
+| ⭐ **Live Saved Servers & History** | Pin favorite servers (`📌`), view live **`cur/max` player count**, UDP latency (`ms`) or **`● Closed`** status, **Edit** saved entries, one-tap **Rejoin**, and inspect **Server Visit History** |
+| 🏷️ **Animated V2 Player Tag Stickers** | Stylish pill themes (*Obsidian Mist, Crimson Velvet, Midnight Cobalt, Amethyst Dusk, etc.*) with **Wave** / **Sync All** animations and a live preview editor |
 | 🌐 **Universal & Romanized Translate** | Translate individual chats or the entire feed — supports native scripts plus Romanized chat (*Hinglish, Arabizi, RU Translit, etc.*) |
-| 💬 **Smart Chat & Clean Reply** | Tap any message to **Translate / Revert**, **Copy**, or **Reply** *(quotes up to 4 words cleanly without `@` or quotes)*; navigate with docked `▲` / `▼`, view live `ms` ping, and access `👥` / `🌐` / `Copy` / `Reply` on the right border |
-| 👥 **Player Pills & 3-Way Cycle** | Tap any player pill for **Vote to Kick**, **Mention** *(clean name without `@`)*, **Kick (`cid`)**, **Custom Cmd**, **Mute**, **Auto Greet**, **Complaint**, & **Info**; tap `🔄` to cycle **Profile / V2 Tag / Nickname** (`No Nick` if unset) |
-| ⚡ **Quick Replies Manager** | Tap `Quick` → **`➕ Add / Manage Quick Replies...`** to add, delete, or reset phrases in one place |
+| 💬 **Smart Chat & Reply Customization** | Tap any row or use side dock `🌐`, `Copy`, `Reply`, `▲` / `▼`; customize **Chat Line Gap** (`Normal` / `Compact`), **Reply Name ON/OFF**, and view live `ms` ping inside the input bar |
+| ⚡ **Quick Replies & Custom Commands** | Tap `Quick` → **`➕ Add / Manage Quick Replies...`**, or build Instant / Draft commands (`Kick`, `Ban`, `Mute`, + placeholders & reason tags) with a 4-button player menu |
+| 🎨 **Live Theme, Roster & Nick Colors** | Customize window, roster name, and nickname colors with live preview cards (`No Nick` shown neatly when unset) |
 | 🐉 **Quick Icons & ⭐ Favourites** | Clean icon popup organized into **Favourites**, **Emblems**, **Others**, and **All** (`Slot #1` sets your toolbar button icon) |
-| 🔇 **Per-Player Mute + Restore** | Silence noisy players cleanly — **unmuting restores** the session chats you missed while muted |
-| 🛠️ **Commands & Reason Tags** | Default `/kick`, `/ban`, and `/mute` commands with duration + clickable reason tags, or build custom commands using `{cid}`, `{acc}`, `{name}`, `{nick}`, `{aid}`, `{me}`, `{dur}` |
-| 👋 **Auto Greet & 📋 Player Lists** | Greet V2/AID friends on join or reply to greetings; manage **Online**, **Muted**, **Nicknames**, **Auto Greet**, and **Complaints** via the `👥` border button |
-| ⭐ **Saved Servers & 🕒 History** | One-tap `★` Saved Servers button beside `Sorry!`, formatted **Complaint** builder with Account ID detection, and docked `🕒` **Server Visit History** tracking visited servers & stay duration |
-| 📜 **Session Chat Logs** | Automatically logs dated chat sessions with built-in **View**, **Rename**, and **Delete** controls |
+| 👋 **Auto Greet, Mute Restore & Logs** | Greet V2/AID friends cleanly, restore missed chats when unmuting players, track **Player Lists**, build formatted **Complaints**, and review dated **Session Chat Logs** |
 | 🔔 **Manual Update Notifications** | Checks GitHub on boot without touching your files — notifies you with **Update**, **GitHub**, and **✕**, installing **only** when you click Update |
 | 🛡️ **Crash Recovery** | Creates a `.bak` backup before every update and recovers automatically on load errors |
 
@@ -44,7 +41,7 @@ Pick whichever method suits you best:
 
 ### Method 1 — In-Game Console One-Liner ⚡ *(Easiest)*
 
-> Works on **all platforms** — no file manager required.
+> Works on **all platforms** (Android, Windows, Mac, Linux) — no file manager required.
 
 1. Open **BombSquad** → **Settings** → **Advanced** → **Dev Tools** → enable **Show Developer Console**
 2. Go back to the main menu and tap the **`Dev`** button
@@ -75,7 +72,7 @@ import urllib.request,os,ssl,babase,_babase; exec(urllib.request.urlopen("https:
 |-------------|---------------------|
 | 🤖 **Android** | `Android/data/net.froemling.bombsquad/files/mods/` |
 | 🍎 **Mac** | `~/Library/Application Support/BombSquad/mods/` |
-| 🪟 **Windows** | `%APPDATA%\BombSquad\mods\` |
+| 🪟 **Windows** | `%APPDATA%\BombSquad\mods\` (`%LOCALAPPDATA%\BombSquad\mods\` on newer builds) |
 | 🐧 **Linux** | `~/.bombsquad/mods/` |
 | 🔎 **Any** | **Settings → Advanced → Show Mods Folder** |
 
@@ -88,19 +85,16 @@ import urllib.request,os,ssl,babase,_babase; exec(urllib.request.urlopen("https:
 
 | 🎯 Goal | 🖱️ Steps |
 |---------|----------|
-| **Switch Clay / Glass UI** | Menu (`⚙`) → **Switch to Glass / Clay UI** |
-| **Reply / Copy / Translate a message** | Tap any chat row, use `▲` / `▼` on the left dock, or `🌐` / `Copy` / `Reply` on the right dock |
-| **Saved Servers & Visit History** | Tap **`★`** beside `Sorry!` for Saved Servers, or **`🕒`** at the top-right chat corner for Visit History |
-| **Mention or Cycle player names** | Tap any player pill → **Mention**, or tap **`🔄`** beside the pills to cycle Profile / V2 Tag / Nickname |
-| **Customize Colors & Live Preview** | Menu (`⚙`) → **Colors & Chat Style** → pick Window, Roster Name & Nickname colors with live preview |
-| **Customize V2 Tag Stickers** | Menu (`⚙`) → **Colors & Chat Style** → **`🏷️ Tag Stickers`** → pick animated style & **Sync All / Wave** |
+| **Switch Clay / Glass UI** | Menu (`⚙`) → **Switch to Glass UI / Switch to Clay UI** |
+| **Window Size, Gap, Reply, Colors, Tags & Glow** | Menu (`⚙`) → **Customization & Style** *(unified hub with Size, Gap, Reply, Colors, Tag Stickers & Highlights)* |
+| **Translate, Chat Logs, Auto Greet & Commands** | Menu (`⚙`) → **Tools & Automation** *(quick toggles + setup managers)* |
+| **Saved Servers, Live Count & Pin** | Tap top **`★`** button → view `cur/max` players, ping / `Closed`, **`📌` Pin**, **Edit**, **Join**, or **Save** |
+| **Rejoin / Visit History** | Left dock **`↺ Rejoin`** button to reconnect quickly, or top-right **`🕒`** dock for **Server Visit History** |
+| **Player Actions & Quick Refresh** | Tap any player pill above chat for **Kickvote / Mention / Commands / Mute / AutoGreet / Complaint / Info**; tap `🔄` to cycle names |
+| **Reply / Copy / Translate Chat** | Tap any chat row, or use `▲` / `▼` and right dock `🌐`, `Copy`, `Reply` |
 | **Add or edit Quick Replies** | Tap **`Quick`** → **`➕ Add / Manage Quick Replies...`** → type & click **Add** |
-| **Customize your Icon button** | Tap the Icon button beside `Quick` → enable **Pin Fav: ON** → set **Slot #1** |
-| **Set Translation languages** | Menu (`⚙`) → **Translate Settings** → **From** *(left)* / **Into** *(right)* |
-| **Run or build commands** | Tap a player pill → **Custom Cmd** *(or `👥` on right border)*, or Menu (`⚙`) → **Custom Command Maker** |
-| **Mute / Unmute someone** | Tap a player pill → **Mute Chat**, or **`👥`** on right border *(unmuting brings back missed chats)* |
+| **Help, Feature Guide & Credits** | Menu (`⚙`) → **Help & Credits** |
 | **Use dot commands in chat** | Send `.ip`, `.ping`, `.info`, or `.save` in the input box |
-| **Full in-game guide** | Menu (`⚙`) → **Help & Feature Guide** |
 
 ---
 
@@ -137,7 +131,7 @@ Or delete `alpha_party_window.py` from your mods folder manually.
 
 ```text
 Alpha-party-window/
-├── alpha_party_window.py   # Main Clay & Cyber-Glass party window plugin
+├── alpha_party_window.py   # Main Dual Clay & Glass party window plugin
 ├── install.py              # One-liner BombSquad console installer
 ├── version.json            # Version & changelog metadata for update checks
 ├── README.md               # Documentation

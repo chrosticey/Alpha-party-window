@@ -7,7 +7,7 @@ by @chrosticey
 Upgraded with Clear Glass UI, Interactive Tabs,
 Quick Icons Popup, Universal Translate, and v1.8+ Clean Moderation.
 
-Version : 1.43
+Version : 1.45
 API     : 9
 '''
 
@@ -33,6 +33,7 @@ import datetime
 import ssl
 import math
 import time
+import textwrap
 import colorsys
 from typing import List, Sequence, Optional, Dict, Any, Union, Tuple, cast
 from _thread import start_new_thread
@@ -45,18 +46,23 @@ import bauiv1lib.party as bascenev1lib_party
 from bauiv1lib.popup import PopupMenuWindow, PopupWindow
 from babase._general import CallPartial, CallStrict
 
-version_str = "1.43"
+version_str = "1.45"
 
 APW_REPO_URL     = "https://github.com/chrosticey/Alpha-party-window"
 APW_GITHUB_RAW   = "https://raw.githubusercontent.com/chrosticey/Alpha-party-window/main"
 APW_VERSION_URL  = APW_GITHUB_RAW + "/version.json"
 APW_PLUGIN_URL   = APW_GITHUB_RAW + "/alpha_party_window.py"
 APW_UPDATE_CHECK = True
+_APW_APPROVED_PREFIXES = (
+    ("raw.githubusercontent.com", "/chrosticey/Alpha-party-window/"),
+    ("github.com", "/chrosticey/Alpha-party-window/"),
+)
 
 _apw_update_state: Dict[str, Any] = {
     "checking": False,
     "checked": False,
     "available": False,
+    "api_compatible": True,
     "remote_version": "",
     "min_api": 9,
     "changelog": "",
@@ -70,6 +76,41 @@ _apw_update_state: Dict[str, Any] = {
 }
 
 
+def _apw_ssl_context() -> ssl.SSLContext:
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = True
+    ctx.verify_mode = ssl.CERT_REQUIRED
+    return ctx
+
+
+def _apw_is_approved_download_url(url: str) -> bool:
+    try:
+        parsed = urllib.parse.urlparse(str(url or "").strip())
+        if parsed.scheme != "https":
+            return False
+        host = (parsed.hostname or "").lower()
+        path = parsed.path or ""
+        return any(host == h and path.startswith(p) for h, p in _APW_APPROVED_PREFIXES)
+    except Exception:
+        return False
+
+
+def _apw_current_api_version() -> int:
+    try:
+        api_v = getattr(getattr(babase, "app", None), "env", None)
+        if api_v is not None and hasattr(api_v, "api_version"):
+            return int(api_v.api_version)
+    except Exception:
+        pass
+    try:
+        env = _babase.env()
+        if isinstance(env, dict) and env.get("api_version") is not None:
+            return int(env["api_version"])
+    except Exception:
+        pass
+    return 9
+
+
 def _apw_get_plugin_path() -> str:
     return os.path.join(_babase.env()["python_directory_user"], "alpha_party_window.py")
 
@@ -80,27 +121,50 @@ def _apw_version_tuple(v: str):
 
 
 def _apw_download_update(reason: str = "update", url_override: Optional[str] = None) -> bool:
+    tmp_path = None
     try:
         src_url = (url_override or _apw_update_state.get("download_url") or APW_PLUGIN_URL).strip()
+        if not _apw_is_approved_download_url(src_url):
+            raise ValueError(f"Blocked unapproved update URL: {src_url}")
         req = urllib.request.Request(
             src_url,
             headers={"User-Agent": "BombSquad-APW-Updater"})
-        data = urllib.request.urlopen(req, timeout=20).read()
+        with urllib.request.urlopen(req, timeout=20, context=_apw_ssl_context()) as resp:
+            final_url = resp.geturl() or src_url
+            if not _apw_is_approved_download_url(final_url):
+                raise ValueError(f"Blocked redirect to unapproved origin: {final_url}")
+            data = resp.read()
+        if len(data) < 1000:
+            raise ValueError("Downloaded plugin file is incomplete or too small.")
         ast.parse(data.decode("utf-8"))
         dest = _apw_get_plugin_path()
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
         backup = dest + ".bak"
-        try:
-            if os.path.exists(dest):
-                shutil.copy2(dest, backup)
-        except Exception:
-            pass
-        with open(dest, "wb") as f:
+        if os.path.exists(dest):
+            shutil.copy2(dest, backup)
+            if not os.path.exists(backup) or os.path.getsize(backup) <= 0:
+                raise IOError("Backup verification failed; aborting overwrite.")
+        tmp_path = dest + ".tmp"
+        with open(tmp_path, "wb") as f:
             f.write(data)
-        print(f"[APW] ✅ {reason.capitalize()} successful. Restart BombSquad to apply.")
+            f.flush()
+            try:
+                os.fsync(f.fileno())
+            except Exception:
+                pass
+        os.replace(tmp_path, dest)
+        tmp_path = None
+        print(f"[APW] {reason.capitalize()} successful. Restart BombSquad to apply.")
         return True
     except Exception as e:
-        print(f"[APW] ❌ Download failed ({reason}):", e)
+        print(f"[APW] Download failed ({reason}):", e)
         return False
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except Exception:
+                pass
 
 
 def _apw_restore_backup():
@@ -109,10 +173,10 @@ def _apw_restore_backup():
     if os.path.exists(backup):
         try:
             shutil.copy2(backup, dest)
-            print("[APW] 🔄 Restored backup file.")
+            print("[APW] Restored backup file.")
             return True
         except Exception as e:
-            print("[APW] ❌ Backup restore failed:", e)
+            print("[APW] Backup restore failed:", e)
     return False
 
 
@@ -125,9 +189,23 @@ def _apw_check_and_update(on_checked=None):
         req = urllib.request.Request(
             APW_VERSION_URL,
             headers={"User-Agent": "BombSquad-APW-Updater"})
-        raw  = urllib.request.urlopen(req, timeout=10).read()
+        with urllib.request.urlopen(req, timeout=10, context=_apw_ssl_context()) as resp:
+            final_url = resp.geturl() or APW_VERSION_URL
+            if not _apw_is_approved_download_url(final_url):
+                raise ValueError(f"Blocked unapproved metadata origin: {final_url}")
+            raw = resp.read()
         info = json.loads(raw.decode("utf-8"))
         remote_version = str(info.get("version", "0.0")).strip()
+        try:
+            min_api = int(info.get("min_api", 9) or 9)
+        except Exception:
+            min_api = 9
+        cur_api = _apw_current_api_version()
+        api_ok = (min_api <= cur_api)
+        raw_dl_url = str(info.get("download_url") or APW_PLUGIN_URL).strip()
+        safe_dl_url = raw_dl_url if _apw_is_approved_download_url(raw_dl_url) else APW_PLUGIN_URL
+        if raw_dl_url != safe_dl_url:
+            print(f"[APW] Ignored untrusted download_url in version metadata: {raw_dl_url}")
         cl_raw = info.get("changelog", "")
         if isinstance(cl_raw, list):
             cl_txt = "\n".join(f"• {x}" for x in cl_raw if str(x).strip())
@@ -139,24 +217,27 @@ def _apw_check_and_update(on_checked=None):
         _apw_update_state.update({
             "checking": False,
             "checked": True,
-            "available": is_newer and not _apw_update_state.get("installed_pending_restart", False),
+            "available": is_newer and api_ok and not _apw_update_state.get("installed_pending_restart", False),
+            "api_compatible": api_ok,
             "remote_version": remote_version,
-            "min_api": info.get("min_api", 9),
+            "min_api": min_api,
             "changelog": cl_txt,
             "added": list(added_raw) if isinstance(added_raw, list) else [],
             "changed": list(changed_raw) if isinstance(changed_raw, list) else [],
-            "download_url": str(info.get("download_url") or APW_PLUGIN_URL).strip(),
+            "download_url": safe_dl_url,
             "error": "",
         })
-        if is_newer:
-            print(f"[APW] 🔔 New version available: {remote_version} (current: {version_str})")
+        if is_newer and not api_ok:
+            print(f"[APW] Update {remote_version} requires API {min_api} (current: {cur_api}); skipped.")
+        elif is_newer:
+            print(f"[APW] New version available: {remote_version} (current: {version_str})")
         else:
-            print(f"[APW] ✔ Up to date ({version_str}).")
+            print(f"[APW] Up to date ({version_str}).")
     except Exception as e:
         _apw_update_state["checking"] = False
         _apw_update_state["checked"] = True
         _apw_update_state["error"] = str(e)
-        print("[APW] ⚠ Update check failed:", e)
+        print("[APW] Update check failed:", e)
 
     def _ui_refresh():
         try:
@@ -175,6 +256,18 @@ def _apw_check_and_update(on_checked=None):
 
 def _apw_install_update_async(on_done=None) -> None:
     if _apw_update_state.get("installing"):
+        return
+    try:
+        req_api = int(_apw_update_state.get("min_api", 9) or 9)
+    except Exception:
+        req_api = 9
+    cur_api = _apw_current_api_version()
+    if req_api > cur_api or not _apw_update_state.get("api_compatible", True):
+        babase.screenmessage(
+            f"Update requires BombSquad API {req_api} (current API {cur_api}).",
+            color=(1.0, 0.45, 0.35))
+        if callable(on_done):
+            on_done(False)
         return
     _apw_update_state["installing"] = True
     target_ver = _apw_update_state.get("remote_version") or "latest"
@@ -220,7 +313,6 @@ screenmsg = True
 ip_add = "127.0.0.1"
 p_port = 43210
 current_ping = 0.0
-ssl._create_default_https_context = ssl._create_unverified_context
 
 
 def newconnect_to_party(address, port=43210, print_progress=False):
@@ -1486,6 +1578,67 @@ def _apw_clean_name(s: str) -> str:
     return re.sub(r'[\ue000-\uf8ff]', '', str(s or '')).strip()
 
 
+_apw_profile_cache: Dict[str, str] = {}
+
+
+def _apw_extract_depiction_icon(entry: dict) -> str:
+    """Extract account badge glyph (e.g. V2 \ue048) from roster entry across BS 1.7 & 1.8+."""
+    acc_raw = str(entry.get("display_string") or "").strip()
+    if acc_raw and '\ue000' <= acc_raw[0] <= '\uf8ff':
+        return acc_raw[0]
+    dep = entry.get("account_name_depiction")
+    if isinstance(dep, str) and dep:
+        m = re.search(r'[\ue000-\uf8ff]', dep)
+        if m:
+            return m.group(0)
+        if '"v2"' in dep.lower() or '"g"' in dep:
+            return '\ue048'
+    spec_s = str(entry.get("spec_string") or "")
+    if spec_s:
+        m2 = re.search(r'[\ue000-\uf8ff]', spec_s)
+        if m2:
+            return m2.group(0)
+        try:
+            sp = json.loads(spec_s)
+            if isinstance(sp, dict) and str(sp.get("a") or "").upper() == "V2":
+                return '\ue048'
+        except Exception:
+            pass
+    aid = str(entry.get("account_id") or "").strip()
+    if aid.startswith("pb-"):
+        return '\ue048'
+    return ''
+
+
+def _apw_cache_roster_profiles(roster: Optional[list] = None) -> None:
+    """Cache live player profile names so Mention & Header pills keep real names between rounds."""
+    if roster is None:
+        try:
+            roster = bs.get_game_roster() or []
+        except Exception:
+            roster = []
+    for entry in (roster or []):
+        if not isinstance(entry, dict):
+            continue
+        cid = entry.get("client_id")
+        aid = str(entry.get("account_id") or "").strip()
+        acc_clean = _apw_clean_name(entry.get("display_string", ""))
+        ps = entry.get("players") or []
+        if not ps:
+            continue
+        p_names = [str(p.get("name") or p.get("name_full") or "").strip() for p in ps]
+        p_names = [_apw_clean_name(x) or x for x in p_names if x]
+        prof_name = ", ".join(x for x in p_names if x)
+        if not prof_name:
+            continue
+        if cid is not None:
+            _apw_profile_cache[f"cid:{cid}"] = prof_name
+        if aid:
+            _apw_profile_cache[f"aid:{aid}"] = prof_name
+        if acc_clean and prof_name.lower() != acc_clean.lower():
+            _apw_profile_cache[f"acc:{acc_clean.lower()}"] = prof_name
+
+
 def _apw_reply_include_name() -> bool:
     return bool(babase.app.config.get('APW_Reply_Include_Name', True))
 
@@ -2237,7 +2390,7 @@ def _apw_gtrans_raw(text: str, sl: str, tl: str) -> tuple:
         'client': 'gtx', 'sl': sl, 'tl': tl, 'dt': 't', 'q': text,
     })
     req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
-    with urllib.request.urlopen(req, timeout=5) as resp:
+    with urllib.request.urlopen(req, timeout=5, context=_apw_ssl_context()) as resp:
         data = json.loads(resp.read().decode('utf-8'))
     out = ''.join(seg[0] for seg in (data[0] or []) if seg and seg[0])
     src = data[2] if len(data) > 2 else sl
@@ -2250,7 +2403,7 @@ def _apw_translit_itc(text: str, itc: str) -> str:
         'ie': 'utf-8', 'oe': 'utf-8', 'app': 'demopage',
     })
     req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
-    with urllib.request.urlopen(req, timeout=5) as resp:
+    with urllib.request.urlopen(req, timeout=5, context=_apw_ssl_context()) as resp:
         data = json.loads(resp.read().decode('utf-8'))
     if isinstance(data, list) and len(data) > 1 and data[0] == 'SUCCESS':
         parts = [item[1][0] for item in data[1] if isinstance(item, list) and len(item) > 1 and item[1]]
@@ -3134,6 +3287,18 @@ class AlphaPartyWindow(bui.Window):
         self._tag_anim_targets: List[Any] = []
         self._tag_anim_timer: Optional[Any] = None
         self._chat_nav_label: Optional[bui.Widget] = None
+        self._inp_y: float = 26.0
+        self._inp_h: float = 28.0
+        self._user_scrolled_up: bool = False
+        self._unread_msg_count: int = 0
+        self._unread_hl_count: int = 0
+        self._unread_hl_target: Optional[Dict[str, Any]] = None
+        self._hl_pop_epoch: int = 0
+        self._scroll_notif_widgets: Dict[str, Any] = {}
+        self._notif_layout: Dict[str, Any] = {}
+        self._nb_anim_prog: float = 0.0
+        self._nb_anim_target: float = 0.0
+        self._nb_anim_timer: Optional[Any] = None
 
         if self._ui_style == 'clay':
             self._build_clay_ui(origin)
@@ -3160,10 +3325,10 @@ class AlphaPartyWindow(bui.Window):
         self._synced_chat_total = _apw_session_total_count
 
         self._scroll_to_bottom()
-        babase.apptimer(0.05, babase.WeakCallStrict(self._scroll_to_bottom))
-        babase.apptimer(0.15, babase.WeakCallStrict(self._scroll_to_bottom))
-        babase.apptimer(0.35, babase.WeakCallStrict(self._scroll_to_bottom))
-        babase.apptimer(0.60, babase.WeakCallStrict(self._scroll_to_bottom))
+        babase.apptimer(0.05, babase.WeakCallStrict(self._maybe_scroll_to_bottom_init))
+        babase.apptimer(0.15, babase.WeakCallStrict(self._maybe_scroll_to_bottom_init))
+        babase.apptimer(0.35, babase.WeakCallStrict(self._maybe_scroll_to_bottom_init))
+        babase.apptimer(0.60, babase.WeakCallStrict(self._maybe_scroll_to_bottom_init))
 
         self._update_timer = babase.AppTimer(1.0, babase.WeakCallStrict(self._update), repeat=True)
         self._ping_hint_timer = babase.AppTimer(0.15, babase.WeakCallStrict(self._refresh_input_ping_hint), repeat=True)
@@ -3309,6 +3474,8 @@ class AlphaPartyWindow(bui.Window):
         # Uniform bottom input bar inside rocky bezel scaled proportionally with k
         INP_Y = 26
         BTN_H = round(28 * k)
+        self._inp_y = float(INP_Y)
+        self._inp_h = float(BTN_H)
         TF_H = round(26 * k)
         QUICK_W = round(52 * k)
         ICON_BTN_W = round(36 * k)
@@ -3508,6 +3675,7 @@ class AlphaPartyWindow(bui.Window):
 
         bui.textwidget(edit=self._text_field, on_submit_call=self._send_chat_message)
         bui.containerwidget(edit=self._root_widget, selected_child=self._text_field)
+        self._build_scroll_notif_widgets(k, is_clay=True)
 
     def _build_glass_ui(self, origin: Sequence[float] = (0, 0)) -> None:
         uiscale = bui.app.ui_v1.uiscale
@@ -3685,6 +3853,8 @@ class AlphaPartyWindow(bui.Window):
 
         INP_Y = -_hh + 10
         BTN_H = round(30 * k)
+        self._inp_y = float(INP_Y)
+        self._inp_h = float(BTN_H)
         QUICK_W = round(54 * k)
         ICON_BTN_W = round(36 * k)
         SEND_W = round(56 * k)
@@ -3823,6 +3993,7 @@ class AlphaPartyWindow(bui.Window):
         bui.containerwidget(edit=self._root_widget, selected_child=self._text_field)
 
         self._build_chat_nav_bar()
+        self._build_scroll_notif_widgets(k, is_clay=False)
 
     def _destroy_chat_nav_bar(self) -> None:
         self._anim_timer = None
@@ -4119,6 +4290,17 @@ class AlphaPartyWindow(bui.Window):
             bui.containerwidget(edit=self._columnwidget, visible_child=it.get("row", it["widget"]))
         except Exception:
             pass
+        if new_idx < len(items) - 1 and len(items) > 4:
+            self._user_scrolled_up = True
+            self._nav_scroll_hold_until = time.monotonic() + 0.45
+        elif new_idx >= len(items) - 1:
+            self._user_scrolled_up = False
+            self._nav_scroll_hold_until = 0.0
+            self._unread_msg_count = 0
+            self._unread_hl_count = 0
+            self._unread_hl_target = None
+            self._hl_pop_epoch += 1
+        self._refresh_scroll_notif_ui()
 
     def _nav_chat_msg(self, delta: int) -> None:
         items = self._chat_items
@@ -4198,7 +4380,7 @@ class AlphaPartyWindow(bui.Window):
             bui.textwidget(edit=self._text_field, text=rep_txt)
             self._refresh_input_ping_hint()
 
-    def _sync_missing_chats(self, play_alert: bool = False) -> None:
+    def _sync_missing_chats(self, play_alert: bool = False, live: bool = False) -> None:
         if self.active_tab != "chat" or not getattr(self, '_root_widget', None):
             return
         try:
@@ -4212,7 +4394,7 @@ class AlphaPartyWindow(bui.Window):
             self._synced_chat_total = _apw_session_total_count
             for m in new_msgs:
                 if not self._is_msg_muted(m):
-                    self._add_msg(m, ignore_mute=True, play_alert=play_alert)
+                    self._add_msg(m, ignore_mute=True, play_alert=play_alert, live=live)
         except Exception:
             pass
 
@@ -4221,10 +4403,10 @@ class AlphaPartyWindow(bui.Window):
         _apw_sync_session_history(extra_msg=msg)
         diff = _apw_session_total_count - getattr(self, '_synced_chat_total', _apw_session_total_count)
         if diff > 0:
-            self._sync_missing_chats(play_alert=True)
+            self._sync_missing_chats(play_alert=True, live=True)
         else:
             if not self._is_msg_muted(msg):
-                self._add_msg(msg, play_alert=True)
+                self._add_msg(msg, play_alert=True, live=True)
 
     def _rebuild_chat_after_unmute(self) -> None:
         """Re-populate visible chat chronologically so previously muted player chats appear on unmute."""
@@ -4238,6 +4420,11 @@ class AlphaPartyWindow(bui.Window):
             self._chat_items.clear()
             self._selected_chat_idx = -1
             self._chat_empty_holder = None
+            self._user_scrolled_up = False
+            self._unread_msg_count = 0
+            self._unread_hl_count = 0
+            self._unread_hl_target = None
+            self._hl_pop_epoch += 1
             msgs = _apw_sync_session_history()
             self._synced_chat_total = _apw_session_total_count
             visible_msgs = [m for m in msgs if not self._is_msg_muted(m)]
@@ -4247,6 +4434,7 @@ class AlphaPartyWindow(bui.Window):
             else:
                 self._render_empty_chat_banner()
             self._scroll_to_bottom()
+            self._refresh_scroll_notif_ui()
             babase.apptimer(0.05, babase.WeakCallStrict(self._scroll_to_bottom))
             babase.apptimer(0.15, babase.WeakCallStrict(self._scroll_to_bottom))
         except Exception:
@@ -4612,6 +4800,8 @@ class AlphaPartyWindow(bui.Window):
         self._update_timer = None
         self._ping_hint_timer = None
         self._anim_timer = None
+        self._nb_anim_timer = None
+        self._tag_anim_timer = None
         if not self._root_widget or getattr(self._root_widget, 'transitioning_out', False):
             return
         try:
@@ -4638,6 +4828,10 @@ class AlphaPartyWindow(bui.Window):
                 bui.textwidget(edit=hint, text=f"{current_ping:.2f}ms", color=col)
         except Exception:
             pass
+        try:
+            self._poll_scroll_state()
+        except Exception:
+            pass
 
     def _dismiss_update_banner(self) -> None:
         _apw_update_state["dismissed_this_boot"] = True
@@ -4652,6 +4846,368 @@ class AlphaPartyWindow(bui.Window):
             bui.open_url(APW_REPO_URL)
         except Exception:
             bui.screenmessage(APW_REPO_URL, color=(0.65, 0.90, 1.0))
+
+    def _notif_disc_color(self) -> tuple:
+        raw = babase.app.config.get("PartyWindow_Main_Color", getattr(self, '_bg_color', (0.25, 0.45, 0.35)))
+        if not isinstance(raw, (list, tuple)) or len(raw) != 3:
+            raw = getattr(self, '_bg_color', (0.25, 0.45, 0.35))
+        try:
+            r, g, b = [max(0.0, min(1.0, float(v))) for v in raw[:3]]
+        except Exception:
+            r, g, b = (0.25, 0.45, 0.35)
+        self._bg_color = (r, g, b)
+        # Lift very dark themes slightly so the button reads clearly over the dark chat box
+        return (
+            min(0.84, max(0.16, r * 1.15 + 0.06)),
+            min(0.84, max(0.16, g * 1.15 + 0.06)),
+            min(0.84, max(0.16, b * 1.15 + 0.06)),
+        )
+
+    def _build_scroll_notif_widgets(self, k: float, is_clay: bool) -> None:
+        """Build centered compact adaptive circle down button (10:30 count + 1:30 HL dot) & 2.8s HL Pop."""
+        self._nb_anim_timer = None
+        for old_w in list(getattr(self, '_scroll_notif_widgets', {}).values()):
+            try:
+                if old_w is not None:
+                    old_w.delete()
+            except Exception:
+                pass
+        self._scroll_notif_widgets = {}
+        root = getattr(self, '_root_widget', None)
+        if not root:
+            return
+        nb_s = round(26 * k)
+        nb_cx = round(self._left_x + self._scroll_width * 0.5)
+        nb_cy = round(self._full_scroll_bottom + round(7 * k) + nb_s * 0.5)
+        nb_x = nb_cx - nb_s * 0.5
+        nb_y = nb_cy - nb_s * 0.5
+        dot_s = round(12 * k)
+        hl_s = round(9 * k)
+        pop_w = min(round(196 * k), max(round(124 * k), self._scroll_width - round(44 * k)))
+        pop_h = round(22 * k)
+        pop_x = self._left_x + (self._scroll_width - pop_w) * 0.5
+        pop_y = nb_y + nb_s + round(8 * k)
+
+        self._notif_layout = {
+            'k': k, 'is_clay': is_clay,
+            'nb_cx': nb_cx, 'nb_cy': nb_cy, 'nb_s': nb_s,
+            'nb': (nb_x, nb_y),
+            'dot_s': dot_s, 'hl_s': hl_s,
+            'pop': (pop_x, pop_y), 'pop_glow': (pop_x - 2, pop_y - 2),
+            'pop_w': pop_w, 'pop_h': pop_h,
+        }
+
+        try:
+            circle_tex = bui.gettexture('circle')
+        except Exception:
+            circle_tex = bui.gettexture('softRect')
+        try:
+            bar_tex = bui.gettexture('white')
+        except Exception:
+            bar_tex = bui.gettexture('softRect')
+
+        disc_col = self._notif_disc_color()
+        nb_btn = bui.buttonwidget(
+            parent=root, position=(-9000, -9000), size=(nb_s, nb_s),
+            texture=bui.gettexture('empty'), label='', color=(1, 1, 1),
+            autoselect=False, extra_touch_border_scale=0.55,
+            on_activate_call=self._jump_to_bottom_and_clear)
+        nb_shadow = bui.imagewidget(
+            parent=root, position=(-9000, -9000), size=(nb_s + 3, nb_s + 3),
+            texture=circle_tex, color=(0.0, 0.0, 0.0), opacity=0.0)
+        nb_disc = bui.imagewidget(
+            parent=root, position=(-9000, -9000), size=(nb_s, nb_s),
+            texture=circle_tex, color=disc_col, opacity=0.0,
+            draw_controller=nb_btn)
+        arr_stem = bui.imagewidget(
+            parent=root, position=(-9000, -9000), size=(max(1.5, 1.65 * k), max(4.0, 12.2 * k)),
+            texture=bar_tex, color=(0.96, 0.98, 1.0), opacity=0.0,
+            draw_controller=nb_btn)
+        arr_left = bui.imagewidget(
+            parent=root, position=(-9000, -9000), size=(max(3.5, 8.8 * k), max(1.5, 1.65 * k)),
+            texture=bar_tex, color=(0.96, 0.98, 1.0), opacity=0.0, rotate=-45.0,
+            draw_controller=nb_btn)
+        arr_right = bui.imagewidget(
+            parent=root, position=(-9000, -9000), size=(max(3.5, 8.8 * k), max(1.5, 1.65 * k)),
+            texture=bar_tex, color=(0.96, 0.98, 1.0), opacity=0.0, rotate=45.0,
+            draw_controller=nb_btn)
+        cnt_bg = bui.imagewidget(
+            parent=root, position=(-9000, -9000), size=(dot_s, dot_s),
+            texture=circle_tex, color=(0.14, 0.56, 0.98),
+            opacity=0.0, draw_controller=nb_btn)
+        cnt_txt = bui.textwidget(
+            parent=root, position=(-9000, -9000), size=(0, 0),
+            h_align='center', v_align='center',
+            text='1', scale=0.33 * k, color=(1.0, 1.0, 1.0, 0.0),
+            shadow=0.4, flatness=1.0, draw_controller=nb_btn)
+        hl_bg = bui.imagewidget(
+            parent=root, position=(-9000, -9000), size=(hl_s, hl_s),
+            texture=circle_tex, color=(1.0, 0.80, 0.24),
+            opacity=0.0, draw_controller=nb_btn)
+        hl_core = bui.imagewidget(
+            parent=root, position=(-9000, -9000), size=(max(3, hl_s - 3), max(3, hl_s - 3)),
+            texture=circle_tex, color=(1.0, 0.96, 0.86),
+            opacity=0.0, draw_controller=nb_btn)
+        pop_glow = bui.imagewidget(
+            parent=root, position=(-9000, -9000), size=(pop_w + 4, pop_h + 4),
+            texture=bui.gettexture('softRect'), color=(1.0, 0.80, 0.24), opacity=0.45)
+        pop_btn = bui.buttonwidget(
+            parent=root, position=(-9000, -9000), size=(pop_w, pop_h),
+            texture=bui.gettexture('softRect'), label='✨ Highlight ↗', text_scale=0.41 * k,
+            color=(0.16, 0.20, 0.30) if is_clay else (0.10, 0.14, 0.24),
+            textcolor=(1.0, 0.95, 0.72), autoselect=False,
+            extra_touch_border_scale=0.30,
+            on_activate_call=self._jump_to_unread_highlight)
+
+        self._nb_anim_prog = 0.0
+        self._nb_anim_target = 0.0
+        self._scroll_notif_widgets = {
+            'nb_btn': nb_btn, 'nb_shadow': nb_shadow, 'nb_disc': nb_disc,
+            'arr_stem': arr_stem, 'arr_left': arr_left, 'arr_right': arr_right,
+            'cnt_bg': cnt_bg, 'cnt_txt': cnt_txt,
+            'hl_bg': hl_bg, 'hl_core': hl_core,
+            'pop_glow': pop_glow, 'pop_btn': pop_btn,
+        }
+        self._refresh_scroll_notif_ui()
+
+    def _is_chat_at_bottom(self) -> bool:
+        if getattr(self, 'active_tab', 'chat') != "chat":
+            return True
+        items = getattr(self, '_chat_items', None)
+        if not items:
+            return True
+        sw = getattr(self, '_scrollwidget', None)
+        tf = getattr(self, '_text_field', None)
+        if not sw or not tf:
+            return True
+        target_w = getattr(self, '_chat_bottom_spacer', None) or items[-1].get("row")
+        if not target_w:
+            return True
+        try:
+            sc_y = float(sw.get_screen_space_center()[1])
+            tf_y = float(tf.get_screen_space_center()[1])
+            sc_local_cy = (float(self._scroll_top) + float(self._full_scroll_bottom)) * 0.5
+            tf_local_cy = float(getattr(self, '_inp_y', 26.0)) + float(getattr(self, '_inp_h', 28.0)) * 0.5
+            denom = sc_local_cy - tf_local_cy
+            if denom <= 1.0:
+                return not bool(getattr(self, '_user_scrolled_up', False))
+            screen_scale = (sc_y - tf_y) / denom
+            if screen_scale <= 0.01:
+                return not bool(getattr(self, '_user_scrolled_up', False))
+            scroll_bot_screen = sc_y - ((float(self._scroll_top) - float(self._full_scroll_bottom)) * 0.5) * screen_scale
+            last_y = float(target_w.get_screen_space_center()[1])
+            if len(items) > 1 and items[0].get("row") is not None:
+                first_y = float(items[0]["row"].get_screen_space_center()[1])
+                if abs(first_y - last_y) < 1.0:
+                    return not bool(getattr(self, '_user_scrolled_up', False))
+            row_h = float(items[-1].get("row_h", 20))
+            tol = max(14.0, row_h * 1.45) * screen_scale
+            return last_y >= (scroll_bot_screen - tol)
+        except Exception:
+            return not bool(getattr(self, '_user_scrolled_up', False))
+
+    def _poll_scroll_state(self) -> None:
+        if getattr(self, 'active_tab', 'chat') != "chat" or not getattr(self, '_opened_scrolled', False):
+            return
+        if time.monotonic() < float(getattr(self, '_nav_scroll_hold_until', 0.0)):
+            return
+        at_bot = self._is_chat_at_bottom()
+        if at_bot:
+            if getattr(self, '_user_scrolled_up', False) or getattr(self, '_unread_msg_count', 0) > 0 or getattr(self, '_unread_hl_count', 0) > 0 or self._nb_anim_target > 0.5:
+                self._user_scrolled_up = False
+                self._unread_msg_count = 0
+                self._unread_hl_count = 0
+                self._unread_hl_target = None
+                self._hl_pop_epoch += 1
+                self._refresh_scroll_notif_ui(show_pop_label="")
+        else:
+            if not getattr(self, '_user_scrolled_up', False) or self._nb_anim_target < 0.5:
+                self._user_scrolled_up = True
+                self._refresh_scroll_notif_ui()
+
+    def _apply_notif_frame(self) -> None:
+        ws = getattr(self, '_scroll_notif_widgets', None)
+        lay = getattr(self, '_notif_layout', None)
+        if not ws or not lay:
+            return
+        p = max(0.0, min(1.0, float(getattr(self, '_nb_anim_prog', 0.0))))
+        e = 1.0 - ((1.0 - p) ** 3)
+        k = lay['k']
+        nb_s = lay['nb_s']
+        dot_s = lay['dot_s']
+        hl_s = lay['hl_s']
+        unread_n = int(getattr(self, '_unread_msg_count', 0))
+        hl_n = int(getattr(self, '_unread_hl_count', 0))
+        hl_col = _apw_get_highlight_cfg()["color"]
+        try:
+            if e <= 0.02:
+                bui.buttonwidget(edit=ws['nb_btn'], position=(-9000, -9000))
+                bui.imagewidget(edit=ws['nb_shadow'], position=(-9000, -9000), opacity=0.0)
+                bui.imagewidget(edit=ws['nb_disc'], position=(-9000, -9000), opacity=0.0)
+                bui.imagewidget(edit=ws['arr_stem'], position=(-9000, -9000), opacity=0.0)
+                bui.imagewidget(edit=ws['arr_left'], position=(-9000, -9000), opacity=0.0)
+                bui.imagewidget(edit=ws['arr_right'], position=(-9000, -9000), opacity=0.0)
+                bui.imagewidget(edit=ws['cnt_bg'], position=(-9000, -9000), opacity=0.0)
+                bui.textwidget(edit=ws['cnt_txt'], position=(-9000, -9000), color=(1.0, 1.0, 1.0, 0.0))
+                bui.imagewidget(edit=ws['hl_bg'], position=(-9000, -9000), opacity=0.0)
+                bui.imagewidget(edit=ws['hl_core'], position=(-9000, -9000), opacity=0.0)
+                return
+
+            sc = 0.50 + 0.50 * e
+            y_off = -round(14 * k) * (1.0 - e)
+            cx = lay['nb_cx']
+            cy = lay['nb_cy'] + y_off
+            cur_s = nb_s * sc
+
+            disc_col = self._notif_disc_color()
+            srgb_lum = (
+                0.2126 * (max(0.0, disc_col[0]) ** 0.4545)
+                + 0.7152 * (max(0.0, disc_col[1]) ** 0.4545)
+                + 0.0722 * (max(0.0, disc_col[2]) ** 0.4545)
+            )
+            arrow_rgb = (0.06, 0.08, 0.12) if srgb_lum > 0.56 else (0.96, 0.98, 1.0)
+            bui.buttonwidget(edit=ws['nb_btn'], position=(cx - nb_s * 0.5, cy - nb_s * 0.5))
+            bui.imagewidget(
+                edit=ws['nb_shadow'],
+                position=(cx - (cur_s + 3) * 0.5, cy - (cur_s + 3) * 0.5 - 1),
+                size=(cur_s + 3, cur_s + 3),
+                opacity=0.45 * e)
+            bui.imagewidget(
+                edit=ws['nb_disc'],
+                position=(cx - cur_s * 0.5, cy - cur_s * 0.5),
+                size=(cur_s, cur_s),
+                color=disc_col,
+                opacity=0.95 * e)
+            st_w = max(1.5, 1.65 * k * sc)
+            st_h = max(4.0, 12.0 * k * sc)
+            w_th = st_w
+            w_len = max(3.5, 8.2 * k * sc)
+            s45 = 0.70710678
+            l_ext = w_len + w_th * 0.5
+            y_tip = cy - 5.1 * k * sc
+            apex_y = y_tip - w_th * s45
+            bui.imagewidget(
+                edit=ws['arr_stem'],
+                position=(cx - st_w * 0.5, y_tip - 0.15 * k * sc),
+                size=(st_w, st_h),
+                color=arrow_rgb,
+                opacity=e)
+            bui.imagewidget(
+                edit=ws['arr_left'],
+                position=(cx - l_ext * s45, apex_y + l_ext * s45),
+                size=(l_ext, w_th),
+                color=arrow_rgb,
+                opacity=e)
+            bui.imagewidget(
+                edit=ws['arr_right'],
+                position=(cx, apex_y),
+                size=(l_ext, w_th),
+                color=arrow_rgb,
+                opacity=e)
+
+            if unread_n > 0:
+                badge_lbl = str(unread_n) if unread_n <= 9 else '9+'
+                dx = cx - cur_s * 0.38
+                dy = cy + cur_s * 0.38
+                cs = dot_s * sc
+                bui.imagewidget(edit=ws['cnt_bg'], position=(dx - cs * 0.5, dy - cs * 0.5), size=(cs, cs), opacity=0.98 * e)
+                bui.textwidget(edit=ws['cnt_txt'], position=(dx, dy + 0.5), text=badge_lbl, scale=0.33 * k * sc, color=(1.0, 1.0, 1.0, e))
+            else:
+                bui.imagewidget(edit=ws['cnt_bg'], position=(-9000, -9000), opacity=0.0)
+                bui.textwidget(edit=ws['cnt_txt'], position=(-9000, -9000), color=(1.0, 1.0, 1.0, 0.0))
+
+            if hl_n > 0:
+                hx = cx + cur_s * 0.38
+                hy = cy + cur_s * 0.38
+                hs = hl_s * sc
+                hc_s = max(3.0, (hl_s - 3) * sc)
+                bui.imagewidget(edit=ws['hl_bg'], position=(hx - hs * 0.5, hy - hs * 0.5), size=(hs, hs), color=hl_col, opacity=0.98 * e)
+                bui.imagewidget(edit=ws['hl_core'], position=(hx - hc_s * 0.5, hy - hc_s * 0.5), size=(hc_s, hc_s), opacity=0.65 * e)
+            else:
+                bui.imagewidget(edit=ws['hl_bg'], position=(-9000, -9000), opacity=0.0)
+                bui.imagewidget(edit=ws['hl_core'], position=(-9000, -9000), opacity=0.0)
+        except Exception:
+            pass
+
+    def _step_notif_anim(self) -> None:
+        p = float(getattr(self, '_nb_anim_prog', 0.0))
+        tgt = float(getattr(self, '_nb_anim_target', 0.0))
+        step = 0.11
+        if abs(tgt - p) <= step:
+            self._nb_anim_prog = tgt
+            self._nb_anim_timer = None
+            self._apply_notif_frame()
+            return
+        self._nb_anim_prog = p + (step if tgt > p else -step)
+        self._apply_notif_frame()
+
+    def _refresh_scroll_notif_ui(self, show_pop_label: Optional[str] = None) -> None:
+        ws = getattr(self, '_scroll_notif_widgets', None)
+        lay = getattr(self, '_notif_layout', None)
+        if not ws or not lay:
+            return
+        unread_n = int(getattr(self, '_unread_msg_count', 0))
+        scrolled_up = bool(getattr(self, '_user_scrolled_up', False))
+        new_target = 1.0 if (scrolled_up or unread_n > 0) else 0.0
+        self._nb_anim_target = new_target
+        if abs(self._nb_anim_prog - new_target) > 0.01:
+            if getattr(self, '_nb_anim_timer', None) is None:
+                self._nb_anim_timer = babase.AppTimer(0.016, babase.WeakCallStrict(self._step_notif_anim), repeat=True)
+        self._apply_notif_frame()
+
+        hl_col = _apw_get_highlight_cfg()["color"]
+        if show_pop_label is not None:
+            try:
+                if show_pop_label:
+                    bui.imagewidget(edit=ws['pop_glow'], position=lay['pop_glow'], color=hl_col)
+                    bui.buttonwidget(edit=ws['pop_btn'], position=lay['pop'], label=show_pop_label)
+                else:
+                    bui.imagewidget(edit=ws['pop_glow'], position=(-9000, -9000))
+                    bui.buttonwidget(edit=ws['pop_btn'], position=(-9000, -9000))
+            except Exception:
+                pass
+
+    def _show_hl_pop(self, item_obj: dict, matched_term: str) -> None:
+        self._hl_pop_epoch += 1
+        ep = self._hl_pop_epoch
+        raw = str(item_obj.get("msg") or "")
+        body = raw.split(":", 1)[1].strip() if ":" in raw else raw.strip()
+        preview = body if len(body) <= 20 else (body[:18] + "..")
+        lbl = f"✨ {matched_term}: {preview} ↗" if matched_term else f"✨ {preview} ↗"
+        self._refresh_scroll_notif_ui(show_pop_label=lbl)
+        babase.apptimer(2.8, babase.WeakCallStrict(self._expire_hl_pop, ep))
+
+    def _expire_hl_pop(self, ep: int) -> None:
+        if getattr(self, '_hl_pop_epoch', 0) != ep:
+            return
+        self._refresh_scroll_notif_ui(show_pop_label="")
+
+    def _jump_to_bottom_and_clear(self) -> None:
+        self._user_scrolled_up = False
+        self._unread_msg_count = 0
+        self._unread_hl_count = 0
+        self._unread_hl_target = None
+        self._hl_pop_epoch += 1
+        self._scroll_to_bottom()
+        self._refresh_scroll_notif_ui(show_pop_label="")
+
+    def _jump_to_unread_highlight(self) -> None:
+        target = getattr(self, '_unread_hl_target', None)
+        items = getattr(self, '_chat_items', [])
+        idx = -1
+        if target is not None:
+            for i, it in enumerate(items):
+                if it is target:
+                    idx = i
+                    break
+        self._hl_pop_epoch += 1
+        self._unread_hl_count = 0
+        self._unread_hl_target = None
+        if 0 <= idx < len(items):
+            self._select_chat_index(idx)
+            self._refresh_scroll_notif_ui(show_pop_label="")
+        else:
+            self._jump_to_bottom_and_clear()
 
     def _scroll_to_bottom(self) -> None:
         if getattr(self, 'active_tab', 'chat') != "chat":
@@ -4711,6 +5267,7 @@ class AlphaPartyWindow(bui.Window):
             show_p = True
             show_upd = _apw_should_show_update_banner()
             roster = bs.get_game_roster() or []
+            _apw_cache_roster_profiles(roster)
             header_name_mode = getattr(self, '_header_name_mode', babase.app.config.get('APW_Header_Name_Mode', 'profile'))
             nicks_cfg = babase.app.config.get('players nick', {})
             nicks_sig = tuple(sorted((str(k), str(v)) for k, v in nicks_cfg.items())) if isinstance(nicks_cfg, dict) else ()
@@ -4873,7 +5430,16 @@ class AlphaPartyWindow(bui.Window):
                         ps = entry.get('players') or []
                         pn = ""
                         if ps:
-                            pn = ", ".join(str(p.get('name_full') or p.get('name') or '').strip() for p in ps if (p.get('name_full') or p.get('name')))
+                            pn = ", ".join(str(p.get('name') or p.get('name_full') or '').strip() for p in ps if (p.get('name') or p.get('name_full')))
+                        if not pn:
+                            acc_c = _apw_clean_name(v2_id)
+                            aid_c = str(entry.get('account_id') or '').strip()
+                            pn = (
+                                _apw_profile_cache.get(f"cid:{cid}")
+                                or (aid_c and _apw_profile_cache.get(f"aid:{aid_c}"))
+                                or (acc_c and _apw_profile_cache.get(f"acc:{acc_c.lower()}"))
+                                or ""
+                            )
 
                         nick = nicks_cfg.get(v2_id) if isinstance(nicks_cfg, dict) and v2_id in nicks_cfg else ""
 
@@ -4953,9 +5519,10 @@ class AlphaPartyWindow(bui.Window):
                     edit=self._scrollwidget,
                     position=(lx, sb),
                     size=(self._scroll_width, max(60, self._scroll_top - sb)))
-                self._scroll_to_bottom()
-                babase.apptimer(0.05, babase.WeakCallStrict(self._scroll_to_bottom))
-                babase.apptimer(0.15, babase.WeakCallStrict(self._scroll_to_bottom))
+                if not getattr(self, '_user_scrolled_up', False) and self._is_chat_at_bottom():
+                    self._scroll_to_bottom()
+                    babase.apptimer(0.05, babase.WeakCallStrict(self._maybe_scroll_to_bottom))
+                    babase.apptimer(0.15, babase.WeakCallStrict(self._maybe_scroll_to_bottom))
                 return
 
             cur_top = hy - extra_h
@@ -5025,20 +5592,30 @@ class AlphaPartyWindow(bui.Window):
                 edit=self._scrollwidget,
                 position=(lx, sb),
                 size=(self._scroll_width, scroll_h))
-            self._scroll_to_bottom()
-            babase.apptimer(0.05, babase.WeakCallStrict(self._scroll_to_bottom))
-            babase.apptimer(0.15, babase.WeakCallStrict(self._scroll_to_bottom))
+            if not getattr(self, '_user_scrolled_up', False) and self._is_chat_at_bottom():
+                self._scroll_to_bottom()
+                babase.apptimer(0.05, babase.WeakCallStrict(self._maybe_scroll_to_bottom))
+                babase.apptimer(0.15, babase.WeakCallStrict(self._maybe_scroll_to_bottom))
         except Exception:
             pass
+
+    def _maybe_scroll_to_bottom_init(self) -> None:
+        if not getattr(self, '_user_scrolled_up', False) and time.monotonic() >= float(getattr(self, '_nav_scroll_hold_until', 0.0)):
+            self._scroll_to_bottom()
+
+    def _maybe_scroll_to_bottom(self) -> None:
+        if not getattr(self, '_user_scrolled_up', False) and time.monotonic() >= float(getattr(self, '_nav_scroll_hold_until', 0.0)) and self._is_chat_at_bottom():
+            self._scroll_to_bottom()
 
     def _update(self) -> None:
         self._refresh_input_ping_hint()
         can_alert = bool(getattr(self, '_opened_scrolled', False))
-        self._sync_missing_chats(play_alert=can_alert)
+        self._sync_missing_chats(play_alert=can_alert, live=can_alert)
         if not can_alert:
             self._opened_scrolled = True
             self._scroll_to_bottom()
         new_roster = bs.get_game_roster()
+        _apw_cache_roster_profiles(new_roster)
         if new_roster != self._roster:
             self._roster = new_roster
             self._refresh_header_players()
@@ -5165,27 +5742,78 @@ class AlphaPartyWindow(bui.Window):
                 on_activate_call=babase.CallPartial(self._on_party_member_press, cid, is_host, row))
 
     def _resolve_player_names(self, client_id: int) -> Tuple[str, str, str]:
-        """Return (profile_name, account_tag, nickname) for a client_id."""
-        acc_tag = ""
+        """Return (profile_name, account_tag_with_icon, nickname) for a client_id."""
+        roster = bs.get_game_roster() or []
+        _apw_cache_roster_profiles(roster)
+        acc_raw = ""
+        acc_clean = ""
+        acc_icon = ""
+        aid = ""
         prof_name = ""
         nick = ""
-        for entry in (bs.get_game_roster() or []):
+        spec_s = ""
+        for entry in roster:
             if entry.get("client_id") == client_id:
-                acc_tag = entry.get("display_string", "") or ""
+                acc_raw = str(entry.get("display_string") or "").strip()
+                acc_clean = _apw_clean_name(acc_raw)
+                acc_icon = _apw_extract_depiction_icon(entry)
+                aid = str(entry.get("account_id") or "").strip()
+                spec_s = str(entry.get("spec_string") or "")
                 ps = entry.get("players") or []
                 if ps:
-                    prof_name = ", ".join(str(p.get("name_full") or p.get("name") or "").strip() for p in ps if (p.get("name_full") or p.get("name")))
+                    p_names = [str(p.get("name") or p.get("name_full") or "").strip() for p in ps]
+                    p_names = [_apw_clean_name(x) or x for x in p_names if x]
+                    prof_name = ", ".join(x for x in p_names if x)
                 break
-        if acc_tag:
-            nicks = babase.app.config.get('players nick', {})
-            if isinstance(nicks, dict):
-                raw_nick = nicks.get(acc_tag)
+
+        if not prof_name:
+            prof_name = (
+                _apw_profile_cache.get(f"cid:{client_id}", "")
+                or (aid and _apw_profile_cache.get(f"aid:{aid}", ""))
+                or (acc_clean and _apw_profile_cache.get(f"acc:{acc_clean.lower()}", ""))
+                or ""
+            )
+        if not prof_name and spec_s:
+            try:
+                sp = json.loads(spec_s)
+                if isinstance(sp, dict):
+                    cand = _apw_clean_name(sp.get("sn") or "")
+                    if cand and cand.lower() != acc_clean.lower():
+                        prof_name = cand
+            except Exception:
+                pass
+
+        nicks = babase.app.config.get('players nick', {})
+        if isinstance(nicks, dict):
+            for k_try in (acc_raw, f"\ue048{acc_clean}" if acc_clean else "", acc_clean):
+                if not k_try:
+                    continue
+                raw_nick = nicks.get(k_try)
                 if raw_nick and raw_nick != "add nick":
                     nick = str(raw_nick).strip()
-        final_prof = prof_name or acc_tag or "Player"
-        final_acc = acc_tag or prof_name or "Player"
-        final_nick = nick if nick else final_prof
+                    break
+
+        final_acc = f"{acc_icon}{acc_clean}" if (acc_icon and acc_clean) else (acc_raw or acc_clean or "Player")
+        final_prof = prof_name
+        final_nick = nick
         return final_prof, final_acc, final_nick
+
+    def _open_player_mention_picker(self, client_id: int, origin_widget: Optional[bui.Widget] = None) -> None:
+        """Open 3-way Mention picker showing Profile Name, V2 Tag (with V2 icon), and Nickname."""
+        prof, acc, nick = self._resolve_player_names(client_id)
+        self._popup_party_member_client_id = client_id
+        self._popup_type = "partyMemberMentionSelect"
+        origin = origin_widget if origin_widget is not None else self._root_widget
+        AlphaPopupMenu(
+            position=origin.get_screen_space_center(),
+            choices=["mention_profile", "mention_account", "mention_nick"],
+            choices_display=[
+                babase.Lstr(value=prof if prof else "No Profile"),
+                babase.Lstr(value=acc),
+                babase.Lstr(value=nick if nick else "No Nick"),
+            ],
+            current_choice="mention_profile" if prof else "mention_account",
+            delegate=self)
 
     def _open_player_quick_menu(self, client_id: int, is_host: bool, widget: Optional[bui.Widget] = None) -> None:
         """Open full player actions menu on player name tap (Mention first, Kick Vote last)."""
@@ -5421,14 +6049,9 @@ class AlphaPartyWindow(bui.Window):
 
         def _mention():
             inst = weak_self()
-            if inst is not None:
-                try:
-                    curr = bui.textwidget(query=inst._text_field)
-                    bui.textwidget(edit=inst._text_field, text=f"{curr}@{v2_id} ")
-                    inst._refresh_input_ping_hint()
-                except Exception:
-                    pass
             _close()
+            if inst is not None:
+                inst._open_player_mention_picker(cid, inst._root_widget)
 
         def _open_official():
             inst = weak_self()
@@ -5956,12 +6579,13 @@ class AlphaPartyWindow(bui.Window):
                 return True
         return False
 
-    def _add_msg(self, msg: str, ignore_mute: bool = False, play_alert: bool = False) -> None:
+    def _add_msg(self, msg: str, ignore_mute: bool = False, play_alert: bool = False, live: bool = False) -> None:
         if self.active_tab != "chat":
             return
         if not ignore_mute and self._is_msg_muted(msg):
             return
         try:
+            was_at_bottom = (not live) or ((not getattr(self, '_user_scrolled_up', False)) and self._is_chat_at_bottom())
             if getattr(self, '_chat_empty_holder', None) is not None:
                 try:
                     self._chat_empty_holder.delete()
@@ -5971,7 +6595,8 @@ class AlphaPartyWindow(bui.Window):
 
             my_name = babase.app.plus.get_v1_account_display_string() if babase.app.plus else ''
             is_mention = (my_name and f"@{my_name}".lower() in msg.lower())
-            is_hl, _ = _apw_match_highlight(msg)
+            is_hl, hl_term = _apw_match_highlight(msg)
+            is_self_msg = _apw_is_self_chat_msg(msg)
             hl_cfg = _apw_get_highlight_cfg()
             if is_mention:
                 base_col = (1.0, 0.82, 0.35)
@@ -6014,7 +6639,7 @@ class AlphaPartyWindow(bui.Window):
             }
             self._refresh_item_hl_spans(item_obj, msg)
             self._chat_items.append(item_obj)
-            if play_alert and is_hl and hl_cfg.get("sound", True) and not _apw_is_self_chat_msg(msg):
+            if play_alert and is_hl and hl_cfg.get("sound", True) and not is_self_msg:
                 _apw_play_highlight_sound()
             if _apw_get_translate_cfg()["enabled"]:
                 self._translate_item_async(item_obj)
@@ -6039,7 +6664,22 @@ class AlphaPartyWindow(bui.Window):
                     pass
             self._chat_bottom_spacer = bui.textwidget(
                 parent=self._columnwidget, size=(row_w, 4), text='', selectable=False)
-            bui.containerwidget(edit=self._columnwidget, visible_child=row)
+            if (not live) or was_at_bottom or is_self_msg:
+                self._user_scrolled_up = False
+                self._unread_msg_count = 0
+                self._unread_hl_count = 0
+                self._unread_hl_target = None
+                bui.containerwidget(edit=self._columnwidget, visible_child=row)
+                self._refresh_scroll_notif_ui()
+            else:
+                self._user_scrolled_up = True
+                self._unread_msg_count += 1
+                if is_hl:
+                    self._unread_hl_count += 1
+                    self._unread_hl_target = item_obj
+                    self._show_hl_pop(item_obj, hl_term)
+                else:
+                    self._refresh_scroll_notif_ui()
         except Exception:
             pass
 
@@ -6148,6 +6788,7 @@ class AlphaPartyWindow(bui.Window):
             babase.print_exception("[APW] Failed to send chat message")
 
         _clear_input()
+        self._jump_to_bottom_and_clear()
         babase.apptimer(0.25, babase.WeakCallStrict(self._sync_missing_chats))
         babase.apptimer(0.65, babase.WeakCallStrict(self._sync_missing_chats))
 
@@ -7515,17 +8156,8 @@ class AlphaPartyWindow(bui.Window):
             prof, acc, nick = self._resolve_player_names(cid)
 
             if choice == "mention_menu":
-                self._popup_type = "partyMemberMentionSelect"
                 origin = popup_window.root_widget if popup_window else self._root_widget
-                AlphaPopupMenu(
-                    position=origin.get_screen_space_center(),
-                    choices=["mention_profile", "mention_account", "mention_nick"],
-                    choices_display=[
-                        babase.Lstr(value=f"{prof}"),
-                        babase.Lstr(value=f"{acc}"),
-                        babase.Lstr(value=f"{nick}"),
-                    ],
-                    current_choice="mention_profile", delegate=self)
+                self._open_player_mention_picker(cid, origin)
             elif choice == "kick_vote":
                 self._execute_kick_action(cid, is_host)
             elif choice == "kick_cmd":
@@ -7578,10 +8210,16 @@ class AlphaPartyWindow(bui.Window):
             elif choice in ("mention_profile", "mention_account", "mention_nick", "@ this guy"):
                 if choice == "mention_profile":
                     target_name = prof
+                    if not target_name:
+                        bui.screenmessage("No profile name yet (player hasn't spawned)", color=(1.0, 0.78, 0.35))
+                        return
                 elif choice == "mention_account":
                     target_name = acc
                 elif choice == "mention_nick":
                     target_name = nick
+                    if not target_name:
+                        bui.screenmessage("No nickname set for this player", color=(1.0, 0.78, 0.35))
+                        return
                 else:
                     target_name = prof or acc
 
@@ -7603,19 +8241,8 @@ class AlphaPartyWindow(bui.Window):
             elif choice == "info":
                 self._on_player_info_press(cid, widget=popup_window.root_widget)
             elif choice == "@ this guy":
-                prof, acc, nick = self._resolve_player_names(cid)
-                self._popup_party_member_client_id = cid
-                self._popup_type = "partyMemberMentionSelect"
                 origin = popup_window.root_widget if popup_window else self._root_widget
-                AlphaPopupMenu(
-                    position=origin.get_screen_space_center(),
-                    choices=["mention_profile", "mention_account", "mention_nick"],
-                    choices_display=[
-                        babase.Lstr(value=f"{prof}"),
-                        babase.Lstr(value=f"{acc}"),
-                        babase.Lstr(value=f"{nick}"),
-                    ],
-                    current_choice="mention_profile", delegate=self)
+                self._open_player_mention_picker(cid, origin)
             elif choice == "set_nick":
                 acc = self._getObjectByID("account", cid)
                 if acc:
@@ -10480,6 +11107,10 @@ class AlphaPartyWindow(bui.Window):
             elif st.get("error"):
                 st_txt = f"Check failed: {st['error'][:48]}"
                 st_col = (1.0, 0.55, 0.45)
+            elif st.get("checked") and not st.get("api_compatible", True):
+                req_api = st.get("min_api", "?")
+                st_txt = f"Update v{st.get('remote_version', '?')} requires API {req_api} (current: {_apw_current_api_version()})"
+                st_col = (1.0, 0.55, 0.45)
             elif st.get("available"):
                 st_txt = f"New Update Ready: v{st.get('remote_version')}  (Press Update Now to install)"
                 st_col = (1.0, 0.88, 0.35)
@@ -10498,6 +11129,9 @@ class AlphaPartyWindow(bui.Window):
             elif st.get("installed_pending_restart"):
                 upd_btn.set_text("Restart Game")
                 upd_btn.set_color(bg_color=(0.18, 0.38, 0.26), opacity=0.55)
+            elif st.get("checked") and not st.get("api_compatible", True):
+                upd_btn.set_text("Incompatible")
+                upd_btn.set_color(bg_color=(0.35, 0.18, 0.20), opacity=0.48)
             elif st.get("available"):
                 upd_btn.set_text("Update Now")
                 upd_btn.set_color(bg_color=(0.14, 0.44, 0.24), opacity=0.68)
@@ -10524,23 +11158,44 @@ class AlphaPartyWindow(bui.Window):
                     "Updates are strictly manual — files are downloaded only when you press Update.",
                 ], (0.78, 0.86, 0.96)))
 
-            row_w = scroll_w - 22
+            row_w = scroll_w - 26
+            wrap_max_w = max(180, row_w - 42)
+            wrap_chars = max(36, int(wrap_max_w / 7.2))
             for hdr_t, lines_l, hcol in blocks:
-                bh = 26 + len(lines_l) * 17
+                wrapped_rows = []
+                for raw_idx, raw_line in enumerate(lines_l):
+                    clean_line = str(raw_line or '').strip()
+                    if not clean_line:
+                        continue
+                    while clean_line.startswith('• ') or clean_line.startswith('- '):
+                        clean_line = clean_line[2:].strip()
+                    chunks = textwrap.wrap(
+                        clean_line,
+                        width=wrap_chars,
+                        break_long_words=True,
+                        break_on_hyphens=False,
+                    ) or [clean_line]
+                    for ci, ch in enumerate(chunks):
+                        pref = '• ' if ci == 0 else '  '
+                        wrapped_rows.append((pref + ch, ci == 0 and raw_idx > 0))
+                gap_px = sum(4 for _, add_gap in wrapped_rows if add_gap)
+                bh = 34 + len(wrapped_rows) * 15 + gap_px
                 rc = bui.containerwidget(parent=cl_col, size=(row_w, bh), background=False)
                 _draw_panel_bg(rc, 0, 2, row_w, bh - 4, color=(0.08, 0.12, 0.18), opacity=0.65)
                 _draw_border(rc, 0, 2, row_w, bh - 4, color=ol, opacity=0.32, thickness=1.0)
                 bui.textwidget(
                     parent=rc, position=(10, bh - 14), size=(0, 0),
                     h_align='left', v_align='center',
-                    text=hdr_t, scale=0.54, color=hcol, maxwidth=row_w - 20)
-                yl = bh - 32
-                for line_t in lines_l:
+                    text=hdr_t, scale=0.54, color=hcol, maxwidth=row_w - 24)
+                yl = bh - 31
+                for line_t, add_gap in wrapped_rows:
+                    if add_gap:
+                        yl -= 4
                     bui.textwidget(
                         parent=rc, position=(14, yl), size=(0, 0),
                         h_align='left', v_align='center',
-                        text=line_t, scale=0.44, color=(0.86, 0.92, 0.98), maxwidth=row_w - 26)
-                    yl -= 16
+                        text=line_t, scale=0.44, color=(0.86, 0.92, 0.98), maxwidth=wrap_max_w)
+                    yl -= 15
 
         def _recheck():
             _apw_update_state["checking"] = True
@@ -10798,7 +11453,7 @@ class AlphaPartyWindowPlugin(babase.Plugin):
             def _notify():
                 try:
                     if ok:
-                        babase.screenmessage("Alpha Party Window: repaired from GitHub! Restart to apply.", color=(0.2, 1, 0.4))
+                        babase.screenmessage("Alpha Party Window: repaired from GitHub. Restart to apply.", color=(0.2, 1, 0.4))
                     else:
                         babase.screenmessage("Alpha Party Window: repair failed. Check console.", color=(1, 0.3, 0.3))
                 except Exception:
@@ -10808,4 +11463,59 @@ class AlphaPartyWindowPlugin(babase.Plugin):
             except Exception:
                 pass
 
-        start_new_thread(_repair_thread, ())
+        def _prompt_repair(attempt: int = 0):
+            try:
+                parent_w = bui.get_special_widget('overlay_stack')
+                if not parent_w:
+                    raise RuntimeError("overlay_stack not ready")
+                w, h = 380, 175
+                cnt = bui.containerwidget(
+                    size=(w, h), transition='in_scale', background=True,
+                    color=_apw_clay_panel_color(), parent=parent_w)
+                bui.textwidget(
+                    parent=cnt, position=(w * 0.5, h - 26), size=(0, 0),
+                    h_align='center', v_align='center',
+                    text="Alpha Party Window Repair", scale=0.72, color=(1.0, 0.84, 0.32))
+                bui.textwidget(
+                    parent=cnt, position=(w * 0.5, h - 78), size=(0, 0),
+                    h_align='center', v_align='center', maxwidth=w - 36,
+                    text="Plugin failed to start and no backup was found.\nDownload a verified repair copy from GitHub?",
+                    scale=0.50, color=(0.90, 0.94, 0.98))
+
+                def _cancel():
+                    try:
+                        bui.containerwidget(edit=cnt, transition='out_scale')
+                    except Exception:
+                        pass
+
+                def _confirm():
+                    _cancel()
+                    start_new_thread(_repair_thread, ())
+
+                cancel_b = bui.buttonwidget(
+                    parent=cnt, position=(22, 18), size=(140, 36),
+                    label="Cancel", color=(0.35, 0.18, 0.20), textcolor=(1, 1, 1),
+                    on_activate_call=_cancel)
+                bui.buttonwidget(
+                    parent=cnt, position=(w - 178, 18), size=(156, 36),
+                    label="Download Repair", color=(0.18, 0.44, 0.26), textcolor=(1, 1, 1),
+                    on_activate_call=_confirm)
+                bui.containerwidget(edit=cnt, cancel_button=cancel_b)
+            except Exception:
+                if attempt < 6:
+                    try:
+                        babase.apptimer(2.0, lambda: _prompt_repair(attempt + 1))
+                        return
+                    except Exception:
+                        pass
+                try:
+                    babase.screenmessage(
+                        "Alpha Party Window failed to start. Reinstall manually from GitHub Releases.",
+                        color=(1.0, 0.45, 0.35))
+                except Exception:
+                    pass
+
+        try:
+            babase.apptimer(2.5, _prompt_repair)
+        except Exception:
+            pass

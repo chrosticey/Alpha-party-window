@@ -1,21 +1,18 @@
 {
-  "version": "1.43",
+  "version": "1.45",
   "min_api": 9,
-  "download_url": "https://raw.githubusercontent.com/chrosticey/Alpha-party-window/main/alpha_party_window.py",
-  "changelog": "Alpha Party Window v1.43: Cleaner 7-item Settings Menu with Customization Hub, Tools & Automation Hub, and Help & Credits Hub; Letter-Only Chat Highlight Glow with crisp swatch checkmarks; Saved Servers Live Player Count (cur/max), UDP Ping & Closed Status, Pin-to-Top & Edit; Window Size (Small/Medium/Large), Compact Chat Gap, Reply Name toggle, and Rejoin dock.",
+  "download_url": "https://raw.githubusercontent.com/chrosticey/Alpha-party-window/v1.45/alpha_party_window.py",
+  "changelog": "Alpha Party Window v1.45: Enforced verified HTTPS across the installer, updater, and translator; required explicit user confirmation before crash-repair downloads and strict backup + atomic file replacement during updates; enforced min_api compatibility checks; added scroll lock with compact theme-adaptive circular jump button, unread count & highlight indicator dots, 2.8s highlight jump banner, V2 icon & persistent 3-way Mention picker, and multi-line wrapped changelogs.",
   "added": [
-    "Unified Customization & Style Hub, Tools & Automation Hub, and tabbed Help & Credits Hub keeping quick 1-tap toggles in the 7-item settings menu",
-    "Chat Highlights & Glow: Highlights only matched watch-words and your own V2/profile/nickname letters with pure neon letter bloom (no background strip), Live Preview, 6 Colors with active checkmark indicator, Low/Med/High intensity, Quick Suggestions, and Alert Sound",
-    "Saved Servers Live Status: Real-time public player counts (e.g. 5/10), UDP latency ping, automatic Closed server detection, Refresh Ping button, Edit Server modal, and Pin-to-Top sorting",
-    "Window & Reply Options: Small / Medium / Large window & UI scaling presets, Chat Line Gap (Normal / Compact), and Mention Name in Reply ON/OFF toggle",
-    "Left Navigation Dock: Rejoin current server button and larger up/down chat navigation buttons"
+    "Scroll Lock & Compact Adaptive Jump Button: Prevents incoming messages from dragging you to the bottom while reading history; centered circular down button adapts automatically to the party window color (switching to dark arrow contrast on white and light shades) with smooth ease-out fade/slide animation, 10:30 unread counter dot (1-9, 9+), 1:30 highlight color dot, and a 2.8s highlight jump banner",
+    "Mention V2 Icon & Persistent Profile Cache: Restores the V2 emblem on account tags and preserves player profile names between rounds so Profile Name, V2 Tag, and Nickname options stay accurate",
+    "Crash-Repair Confirmation Prompt: Asks for explicit player confirmation before downloading a repair copy if plugin startup fails without a usable .bak backup",
+    "API Compatibility Guard: Enforces min_api checks during update discovery and installation so incompatible future releases are never installed automatically"
   ],
   "changed": [
-    "Consolidated 13-item settings menu into a clean mobile-friendly 7-item layout with Back buttons inside hub sub-pages",
-    "Fixed active color swatch indicator and textbox spacing in Chat Highlights & Glow across Clay & Glass UI",
-    "Fixed chat message synchronization so incoming chats always appear without missing lines",
-    "Fixed textbox label overlaps across sub-windows and removed extra on-screen spam notifications",
-    "Updated Android/Dev Console one-liner installer to auto-detect the active BombSquad user mods path without permission errors",
-    "Replaced deprecated textwidget on_return_press_call argument with on_submit_call across Clay & Glass chat inputs"
+    "Security: Removed the process-wide unverified SSL override from alpha_party_window.py and the unverified retry fallback from install.py; all HTTPS requests (update metadata, plugin download, Google Translate, transliteration) now enforce ssl.create_default_context() and approved GitHub repository origin validation",
+    "Safe Updater Writes: _apw_download_update() now verifies the .bak backup succeeded before touching the live plugin, writes to a staging .tmp file, and swaps atomically with os.replace()",
+    "Changelog Window Wrapping: Multi-line word wrapping inside Plugin Updates prevents long entries from shrinking or clipping at the right border",
+    "Window Lifecycle Cleanup: Clears scroll-button and tag-sticker animation timers cleanly inside close()"
   ]
 }

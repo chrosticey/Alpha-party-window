@@ -7,7 +7,7 @@ by @chrosticey
 Upgraded with Clear Glass UI, Interactive Tabs,
 Quick Icons Popup, Universal Translate, and v1.8+ Clean Moderation.
 
-Version : 1.45
+Version : 1.46
 API     : 9
 '''
 
@@ -46,7 +46,7 @@ import bauiv1lib.party as bascenev1lib_party
 from bauiv1lib.popup import PopupMenuWindow, PopupWindow
 from babase._general import CallPartial, CallStrict
 
-version_str = "1.45"
+version_str = "1.46"
 
 APW_REPO_URL     = "https://github.com/chrosticey/Alpha-party-window"
 APW_GITHUB_RAW   = "https://raw.githubusercontent.com/chrosticey/Alpha-party-window/main"
@@ -1626,16 +1626,16 @@ def _apw_cache_roster_profiles(roster: Optional[list] = None) -> None:
         ps = entry.get("players") or []
         if not ps:
             continue
-        p_names = [str(p.get("name") or p.get("name_full") or "").strip() for p in ps]
-        p_names = [_apw_clean_name(x) or x for x in p_names if x]
-        prof_name = ", ".join(x for x in p_names if x)
+        p_names = [str(p.get("name_full") or p.get("name") or "").strip() for p in ps]
+        p_names = [x for x in p_names if x]
+        prof_name = ", ".join(p_names)
         if not prof_name:
             continue
         if cid is not None:
             _apw_profile_cache[f"cid:{cid}"] = prof_name
         if aid:
             _apw_profile_cache[f"aid:{aid}"] = prof_name
-        if acc_clean and prof_name.lower() != acc_clean.lower():
+        if acc_clean and _apw_clean_name(prof_name).lower() != acc_clean.lower():
             _apw_profile_cache[f"acc:{acc_clean.lower()}"] = prof_name
 
 
@@ -5430,7 +5430,7 @@ class AlphaPartyWindow(bui.Window):
                         ps = entry.get('players') or []
                         pn = ""
                         if ps:
-                            pn = ", ".join(str(p.get('name') or p.get('name_full') or '').strip() for p in ps if (p.get('name') or p.get('name_full')))
+                            pn = ", ".join(str(p.get('name_full') or p.get('name') or '').strip() for p in ps if (p.get('name_full') or p.get('name')))
                         if not pn:
                             acc_c = _apw_clean_name(v2_id)
                             aid_c = str(entry.get('account_id') or '').strip()
@@ -5761,9 +5761,9 @@ class AlphaPartyWindow(bui.Window):
                 spec_s = str(entry.get("spec_string") or "")
                 ps = entry.get("players") or []
                 if ps:
-                    p_names = [str(p.get("name") or p.get("name_full") or "").strip() for p in ps]
-                    p_names = [_apw_clean_name(x) or x for x in p_names if x]
-                    prof_name = ", ".join(x for x in p_names if x)
+                    p_names = [str(p.get("name_full") or p.get("name") or "").strip() for p in ps]
+                    p_names = [x for x in p_names if x]
+                    prof_name = ", ".join(p_names)
                 break
 
         if not prof_name:
@@ -5777,9 +5777,10 @@ class AlphaPartyWindow(bui.Window):
             try:
                 sp = json.loads(spec_s)
                 if isinstance(sp, dict):
-                    cand = _apw_clean_name(sp.get("sn") or "")
-                    if cand and cand.lower() != acc_clean.lower():
-                        prof_name = cand
+                    raw_sn = str(sp.get("sn") or "").strip()
+                    cand_clean = _apw_clean_name(raw_sn)
+                    if cand_clean and cand_clean.lower() != acc_clean.lower():
+                        prof_name = raw_sn
             except Exception:
                 pass
 
@@ -11348,25 +11349,20 @@ class AlphaPartyWindow(bui.Window):
                 _draw_panel_bg(cr, 0, 4, card_w, 242, color=(0.08, 0.11, 0.16), opacity=0.60)
                 _draw_border(cr, 0, 4, card_w, 242, color=ol, opacity=0.35, thickness=1.0)
                 bui.textwidget(
-                    parent=cr, position=(card_w * 0.5, 212), size=(0, 0),
+                    parent=cr, position=(card_w * 0.5, 205), size=(0, 0),
                     h_align='center', v_align='center',
                     text=f'⚡ Alpha Party Window v{version_str}', scale=0.84, color=(1.0, 0.88, 0.32))
                 bui.textwidget(
-                    parent=cr, position=(card_w * 0.5, 180), size=(0, 0),
+                    parent=cr, position=(card_w * 0.5, 168), size=(0, 0),
                     h_align='center', v_align='center',
                     text='Created by @chrosticey', scale=0.62, color=(0.70, 0.92, 1.0))
                 bui.textwidget(
-                    parent=cr, position=(card_w * 0.5, 134), size=(0, 0),
+                    parent=cr, position=(card_w * 0.5, 114), size=(0, 0),
                     h_align='center', v_align='center',
                     text='Made for late-night lobbies, clean chats,\nand smooth vibes between friends.',
                     scale=0.50, color=(0.76, 0.82, 0.90), maxwidth=card_w - 40)
                 bui.textwidget(
-                    parent=cr, position=(card_w * 0.5, 84), size=(0, 0),
-                    h_align='center', v_align='center',
-                    text='Huge inspiration from Fluffy Party Window & Advanced Party Window',
-                    scale=0.45, color=(0.58, 0.78, 0.92), maxwidth=card_w - 30)
-                bui.textwidget(
-                    parent=cr, position=(card_w * 0.5, 42), size=(0, 0),
+                    parent=cr, position=(card_w * 0.5, 54), size=(0, 0),
                     h_align='center', v_align='center',
                     text='github.com/chrosticey/Alpha-party-window', scale=0.44, color=(0.48, 0.88, 0.65))
 

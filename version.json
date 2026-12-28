@@ -1,18 +1,13 @@
 {
-  "version": "1.45",
+  "version": "1.46",
   "min_api": 9,
-  "download_url": "https://raw.githubusercontent.com/chrosticey/Alpha-party-window/v1.45/alpha_party_window.py",
-  "changelog": "Alpha Party Window v1.45: Enforced verified HTTPS across the installer, updater, and translator; required explicit user confirmation before crash-repair downloads and strict backup + atomic file replacement during updates; enforced min_api compatibility checks; added scroll lock with compact theme-adaptive circular jump button, unread count & highlight indicator dots, 2.8s highlight jump banner, V2 icon & persistent 3-way Mention picker, and multi-line wrapped changelogs.",
-  "added": [
-    "Scroll Lock & Compact Adaptive Jump Button: Prevents incoming messages from dragging you to the bottom while reading history; centered circular down button adapts automatically to the party window color (switching to dark arrow contrast on white and light shades) with smooth ease-out fade/slide animation, 10:30 unread counter dot (1-9, 9+), 1:30 highlight color dot, and a 2.8s highlight jump banner",
-    "Mention V2 Icon & Persistent Profile Cache: Restores the V2 emblem on account tags and preserves player profile names between rounds so Profile Name, V2 Tag, and Nickname options stay accurate",
-    "Crash-Repair Confirmation Prompt: Asks for explicit player confirmation before downloading a repair copy if plugin startup fails without a usable .bak backup",
-    "API Compatibility Guard: Enforces min_api checks during update discovery and installation so incompatible future releases are never installed automatically"
-  ],
+  "download_url": "https://raw.githubusercontent.com/chrosticey/Alpha-party-window/v1.46/alpha_party_window.py",
+  "changelog": "Alpha Party Window v1.46: Fixed missing profile name icons across the Mention picker, inserted chat mentions, and cached header player pills by preserving Unicode private-use icon glyphs and prioritizing name_full over name.",
+  "added": [],
   "changed": [
-    "Security: Removed the process-wide unverified SSL override from alpha_party_window.py and the unverified retry fallback from install.py; all HTTPS requests (update metadata, plugin download, Google Translate, transliteration) now enforce ssl.create_default_context() and approved GitHub repository origin validation",
-    "Safe Updater Writes: _apw_download_update() now verifies the .bak backup succeeded before touching the live plugin, writes to a staging .tmp file, and swaps atomically with os.replace()",
-    "Changelog Window Wrapping: Multi-line word wrapping inside Plugin Updates prevents long entries from shrinking or clipping at the right border",
-    "Window Lifecycle Cleanup: Clears scroll-button and tag-sticker animation timers cleanly inside close()"
+    "Preserved BombSquad profile icons in _apw_cache_roster_profiles() and _resolve_player_names() instead of stripping them with _apw_clean_name(); kept _apw_clean_name() only for case-insensitive matching and cache keys",
+    "Restored name_full priority over name across _apw_cache_roster_profiles(), _refresh_header_players(), and _resolve_player_names() so icons stored only in name_full display properly",
+    "Updated spec_string sn fallback in _resolve_player_names() to retain icon glyphs when present",
+    "Bumped plugin, installer, README release-tag links, and changelog metadata to v1.46"
   ]
 }

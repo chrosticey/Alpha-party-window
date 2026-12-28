@@ -14,6 +14,23 @@
 
 ---
 
+## Stuck on v1.45 on Android? Quick 1-Time Fix
+
+If tapping **Update Now** in `v1.45` shows **`[Errno 1] Operation not permitted`**, update to `v1.46` **once** using this one-line command (no file manager needed):
+
+1. Open **BombSquad** → **Settings** → **Advanced** → **Dev Tools** → turn ON **Show Developer Console**
+2. Go back to the main menu, tap **`Dev`**, paste this line, and press **Enter**:
+
+```python
+import urllib.request,ssl; exec(urllib.request.urlopen("https://raw.githubusercontent.com/chrosticey/Alpha-party-window/main/install.py",context=ssl.create_default_context(),timeout=15).read().decode("utf-8"))
+```
+
+3. Restart BombSquad. From `v1.46` onward, future in-game updates work normally on Android.
+
+*(Prefer manual download? Direct file: [alpha_party_window.py](https://raw.githubusercontent.com/chrosticey/Alpha-party-window/main/alpha_party_window.py))*
+
+---
+
 ## Features
 
 | Feature | Description |

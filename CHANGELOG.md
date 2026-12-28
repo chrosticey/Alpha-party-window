@@ -6,6 +6,7 @@ All notable updates and fixes for **Alpha Party Window** by `@chrosticey`.
 
 ## v1.46
 ### Fixed
+- **Android Backup Permission Error**: Switched `.bak` backup and restore from `shutil.copy2()` to `shutil.copyfile()` so Android scoped/FUSE storage does not fail with `[Errno 1] Operation not permitted` during metadata copying (`utime`/`chmod`), while keeping exact byte-size backup verification.
 - **Profile Name Icons Restored**: Stopped stripping BombSquad private-use icon characters (`\ue000`-`\uf8ff`) in `_apw_cache_roster_profiles()` and `_resolve_player_names()` (including the `spec_string` `sn` fallback). `_apw_clean_name()` is now used only for case-insensitive comparisons and cache keys.
 - **Full Profile Name Priority**: Restored `p.get("name_full") or p.get("name")` priority across `_apw_cache_roster_profiles()`, `_refresh_header_players()`, and `_resolve_player_names()` so profile icons appear consistently in the Mention picker, inserted chat mentions, and header player pills (including between rounds).
 

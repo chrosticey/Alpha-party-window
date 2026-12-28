@@ -2,7 +2,7 @@
 """
 Alpha Party Window - Installer
 Installs or updates alpha_party_window.py into your BombSquad user mods directory.
-Version: 1.45
+Version: 1.46
 Repo: https://github.com/chrosticey/Alpha-party-window
 """
 
@@ -15,7 +15,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = "1.45"
+VERSION = "1.46"
 REPO_RELEASES_URL = "https://github.com/chrosticey/Alpha-party-window/releases"
 RAW_URL = f"https://raw.githubusercontent.com/chrosticey/Alpha-party-window/v{VERSION}/alpha_party_window.py"
 APPROVED_PREFIXES = (

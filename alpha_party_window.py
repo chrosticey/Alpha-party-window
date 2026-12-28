@@ -141,8 +141,8 @@ def _apw_download_update(reason: str = "update", url_override: Optional[str] = N
         os.makedirs(os.path.dirname(dest), exist_ok=True)
         backup = dest + ".bak"
         if os.path.exists(dest):
-            shutil.copy2(dest, backup)
-            if not os.path.exists(backup) or os.path.getsize(backup) <= 0:
+            shutil.copyfile(dest, backup)
+            if not os.path.exists(backup) or os.path.getsize(backup) != os.path.getsize(dest):
                 raise IOError("Backup verification failed; aborting overwrite.")
         tmp_path = dest + ".tmp"
         with open(tmp_path, "wb") as f:
@@ -172,7 +172,7 @@ def _apw_restore_backup():
     backup = dest + ".bak"
     if os.path.exists(backup):
         try:
-            shutil.copy2(backup, dest)
+            shutil.copyfile(backup, dest)
             print("[APW] Restored backup file.")
             return True
         except Exception as e:

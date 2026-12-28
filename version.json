@@ -2,12 +2,15 @@
   "version": "1.46",
   "min_api": 9,
   "download_url": "https://raw.githubusercontent.com/chrosticey/Alpha-party-window/main/alpha_party_window.py",
-  "changelog": "Alpha Party Window v1.46: Fixed missing profile name icons across the Mention picker, inserted chat mentions, and cached header player pills by preserving Unicode private-use icon glyphs and prioritizing name_full over name.",
-  "added": [],
+  "changelog": "Alpha Party Window v1.46: Fixed missing profile name icons across mentions and header pills, and fixed Android Errno 1 backup failure on future updates. Android v1.45 users: tap View GitHub below and run the quick 1-time command at the top of the page once.",
+  "added": [
+    "ANDROID v1.45 NOTICE: If Update Now shows Errno 1, tap View GitHub below and use the 1-line Copy command at the very top of the page once. All future in-game updates work normally from v1.46."
+  ],
   "changed": [
+    "Fixed Android [Errno 1] Operation not permitted during .bak backup/restore by switching shutil.copy2() to shutil.copyfile() with exact byte-size verification",
     "Preserved BombSquad profile icons in _apw_cache_roster_profiles() and _resolve_player_names() instead of stripping them with _apw_clean_name(); kept _apw_clean_name() only for case-insensitive matching and cache keys",
     "Restored name_full priority over name across _apw_cache_roster_profiles(), _refresh_header_players(), and _resolve_player_names() so icons stored only in name_full display properly",
     "Updated spec_string sn fallback in _resolve_player_names() to retain icon glyphs when present",
-    "Bumped plugin, installer, README release-tag links, and changelog metadata to v1.46"
+    "Removed the inspiration line from the in-game Credits card and balanced spacing"
   ]
 }

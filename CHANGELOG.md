@@ -4,6 +4,13 @@ All notable updates and fixes for **Alpha Party Window** by `@chrosticey`.
 
 ---
 
+## v1.46
+### Fixed
+- **Profile Name Icons Restored**: Stopped stripping BombSquad private-use icon characters (`\ue000`-`\uf8ff`) in `_apw_cache_roster_profiles()` and `_resolve_player_names()` (including the `spec_string` `sn` fallback). `_apw_clean_name()` is now used only for case-insensitive comparisons and cache keys.
+- **Full Profile Name Priority**: Restored `p.get("name_full") or p.get("name")` priority across `_apw_cache_roster_profiles()`, `_refresh_header_players()`, and `_resolve_player_names()` so profile icons appear consistently in the Mention picker, inserted chat mentions, and header player pills (including between rounds).
+
+---
+
 ## v1.45
 ### Security & Updater Hardening
 - **Verified HTTPS Everywhere**: Removed the process-wide `ssl._create_default_https_context = ssl._create_unverified_context` override from `alpha_party_window.py`, removed the unverified SSL retry fallback from `install.py`, and updated `README.md` to use verified release-tag URLs without disabling TLS verification. All HTTPS requests (update metadata checks, plugin downloads, Google Translate, and transliteration) now explicitly enforce `ssl.create_default_context()` with hostname checking (`CERT_REQUIRED`).

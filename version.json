@@ -1,7 +1,7 @@
 {
   "version": "1.46",
   "min_api": 9,
-  "download_url": "https://raw.githubusercontent.com/chrosticey/Alpha-party-window/v1.46/alpha_party_window.py",
+  "download_url": "https://raw.githubusercontent.com/chrosticey/Alpha-party-window/main/alpha_party_window.py",
   "changelog": "Alpha Party Window v1.46: Fixed missing profile name icons across the Mention picker, inserted chat mentions, and cached header player pills by preserving Unicode private-use icon glyphs and prioritizing name_full over name.",
   "added": [],
   "changed": [

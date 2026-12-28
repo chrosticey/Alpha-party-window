@@ -17,7 +17,7 @@ import urllib.request
 
 VERSION = "1.46"
 REPO_RELEASES_URL = "https://github.com/chrosticey/Alpha-party-window/releases"
-RAW_URL = f"https://raw.githubusercontent.com/chrosticey/Alpha-party-window/v{VERSION}/alpha_party_window.py"
+RAW_URL = "https://raw.githubusercontent.com/chrosticey/Alpha-party-window/main/alpha_party_window.py"
 APPROVED_PREFIXES = (
     ("raw.githubusercontent.com", "/chrosticey/Alpha-party-window/"),
     ("github.com", "/chrosticey/Alpha-party-window/"),

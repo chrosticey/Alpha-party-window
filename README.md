@@ -3,7 +3,7 @@
 # Alpha Party Window
 ### *A Dual Clay & Cyber-Glass Party Window overhaul for BombSquad — fast, customizable, and built for players.*
 
-![Version](https://img.shields.io/badge/version-1.45-00e5ff?style=for-the-badge)
+![Version](https://img.shields.io/badge/version-1.46-00e5ff?style=for-the-badge)
 ![API](https://img.shields.io/badge/BombSquad%20API-9-ff9100?style=for-the-badge)
 ![License](https://img.shields.io/badge/license-MIT-00e676?style=for-the-badge)
 ![Platform](https://img.shields.io/badge/platform-Android%20%7C%20PC%20%7C%20Mac-9e9e9e?style=for-the-badge)
@@ -39,7 +39,7 @@
 ## Installation
 
 > **Important Upgrade Note for Existing v1.43 Users:**  
-> Earlier builds (`v1.43` and below) skipped HTTPS certificate verification in the in-game updater. Do not rely on the old in-app updater to upgrade to `v1.45` — instead, download [`alpha_party_window.py`](../../releases/tag/v1.45) directly in your web browser, replace the file in your BombSquad mods folder, and fully restart BombSquad.
+> Earlier builds (`v1.43` and below) skipped HTTPS certificate verification in the in-game updater. Do not rely on the old in-app updater to upgrade to `v1.46` — instead, download [`alpha_party_window.py`](../../releases/tag/v1.46) directly in your web browser, replace the file in your BombSquad mods folder, and fully restart BombSquad.
 
 ### Method 1 — In-Game Console One-Liner *(Recommended)*
 
@@ -50,7 +50,7 @@
 3. Paste this verified HTTPS release-tag command and press **Enter**:
 
 ```python
-import urllib.request,ssl; exec(urllib.request.urlopen("https://raw.githubusercontent.com/chrosticey/Alpha-party-window/v1.45/install.py",context=ssl.create_default_context(),timeout=15).read().decode("utf-8"))
+import urllib.request,ssl; exec(urllib.request.urlopen("https://raw.githubusercontent.com/chrosticey/Alpha-party-window/v1.46/install.py",context=ssl.create_default_context(),timeout=15).read().decode("utf-8"))
 ```
 
 4. Wait for **"Installed! Please restart."**, then **restart BombSquad**.
@@ -65,7 +65,7 @@ import urllib.request,ssl; exec(urllib.request.urlopen("https://raw.githubuserco
 
 1. Sign in to [ballistica.net](https://ballistica.net) and in BombSquad under **Settings → Account**
 2. Open **Workspace** on [ballistica.net](https://ballistica.net) and select your workspace
-3. Upload [`alpha_party_window.py`](../../releases/tag/v1.45)
+3. Upload [`alpha_party_window.py`](../../releases/tag/v1.46)
 4. In BombSquad open **Settings → Account → Workspace** → **Sync Now** → **Restart BombSquad**
 
 ---
@@ -80,7 +80,7 @@ import urllib.request,ssl; exec(urllib.request.urlopen("https://raw.githubuserco
 | **Linux** | `~/.bombsquad/mods/` |
 | **Any** | **Settings → Advanced → Show Mods Folder** |
 
-1. Download [`alpha_party_window.py`](../../releases/tag/v1.45) from the `v1.45` GitHub Release
+1. Download [`alpha_party_window.py`](../../releases/tag/v1.46) from the `v1.46` GitHub Release
 2. Copy it into your BombSquad mods folder and restart BombSquad.
 
 ---
